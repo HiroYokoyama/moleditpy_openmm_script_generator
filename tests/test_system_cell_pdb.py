@@ -88,6 +88,25 @@ def test_cell_json_round_trip_and_errors():
             cell.parse_cell_json(bad)
 
 
+def test_cell_json_boundary_validation():
+    with pytest.raises(ValueError):
+        cell.parse_cell_json(json.dumps({"lattice": np.diag([1.0, 1.0, 5e-7]).tolist()}))
+    spec = cell.parse_cell_json(json.dumps({"lattice": np.diag([1.0, 1.0, 2e-6]).tolist()}))
+    assert np.allclose(spec.lattice, np.diag([1.0, 1.0, 2e-6]))
+    eye = (np.eye(3) * 20.0).tolist()
+    for bad in (
+        {"lattice": eye, "pbc": True},
+        {"lattice": eye, "pbc": [1, 1, 1]},
+        {"lattice": eye, "pbc": [True, True]},
+        {"lattice": eye, "pbc": None},
+        {"lattice": eye, "origin": None},
+        {"lattice": eye, "origin": [0.0, 0.0]},
+        {"lattice": eye, "origin": [0.0, 0.0, float("nan")]},
+    ):
+        with pytest.raises(ValueError):
+            cell.parse_cell_json(json.dumps(bad))
+
+
 def test_rotated_triclinic_cell_maps_to_standard_orientation():
     rng = np.random.default_rng(1)
     lattice = np.array([[20.0, 0, 0], [4.0, 18.0, 0], [2.0, 3.0, 17.0]])

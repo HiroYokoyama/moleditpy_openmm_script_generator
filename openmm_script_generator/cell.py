@@ -62,16 +62,28 @@ def parse_cell_json(text: str, source: str = CELL_PROPERTY) -> CellSpec:
         raise ValueError(f"{source} is not valid JSON: {exc}") from None
     if not isinstance(data, dict):
         raise ValueError(f"{source} must be a JSON object")  # noqa: TRY004 - callers expect ValueError
-    lattice = np.asarray(data.get("lattice"), dtype=float)
+    try:
+        lattice = np.asarray(data.get("lattice"), dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{source} has no 3x3 lattice") from exc
     if lattice.shape != (3, 3) or not np.all(np.isfinite(lattice)):
         raise ValueError(f"{source} has no 3x3 lattice")
-    origin = np.asarray(data.get("origin", [0.0, 0.0, 0.0]), dtype=float)
-    if origin.shape != (3,):
-        origin = np.zeros(3)
+    if abs(float(np.linalg.det(lattice))) < 1e-6:
+        raise ValueError(f"{source}: the cell has no volume")
+    try:
+        origin = np.asarray(data.get("origin", [0.0, 0.0, 0.0]), dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{source}: 'origin' must be three numbers") from exc
+    if origin.shape != (3,) or not np.all(np.isfinite(origin)):
+        raise ValueError(f"{source}: 'origin' must be three numbers")
     pbc = data.get("pbc", [True, True, True])
-    if not isinstance(pbc, (list, tuple)) or len(pbc) != 3:
-        pbc = [True, True, True]
-    return CellSpec(lattice, origin, tuple(bool(p) for p in pbc), source)
+    if (
+        not isinstance(pbc, (list, tuple))
+        or len(pbc) != 3
+        or not all(isinstance(v, bool) for v in pbc)
+    ):
+        raise ValueError(f"{source}: 'pbc' must be three booleans")
+    return CellSpec(lattice, origin, tuple(pbc), source)
 
 
 def cell_from_molecule(mol) -> CellSpec | None:
