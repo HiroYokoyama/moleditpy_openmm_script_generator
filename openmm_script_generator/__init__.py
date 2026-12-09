@@ -10,7 +10,7 @@ import logging
 import os
 
 PLUGIN_NAME = "OpenMM Script Generator"
-PLUGIN_VERSION = "0.2.0"
+PLUGIN_VERSION = "0.2.1"
 PLUGIN_AUTHOR = "HiroYokoyama"
 PLUGIN_DESCRIPTION = (
     "Writes a self-contained OpenMM run script and a PDB (with CRYST1) from the current "

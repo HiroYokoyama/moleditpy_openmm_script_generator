@@ -193,3 +193,13 @@ def test_large_serials_switch_to_hex_and_skip_conect():
     atoms = [line for line in text.splitlines() if line.startswith("HETATM")]
     assert atoms[99998][6:11] == "99999" and atoms[99999][6:11] == "A0000"
     assert "CONECT" not in text
+
+
+def test_cell_record_version():
+    text = cell.cell_to_json(np.eye(3) * 20.0)
+    assert json.loads(text)["version"] == 1
+    assert cell.parse_cell_json(text) is not None
+    for version in (2, "1", 1.0, True, None):
+        data = dict(json.loads(text), version=version)
+        with pytest.raises(ValueError, match="version"):
+            cell.parse_cell_json(json.dumps(data))

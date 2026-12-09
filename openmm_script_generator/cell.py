@@ -62,6 +62,11 @@ def parse_cell_json(text: str, source: str = CELL_PROPERTY) -> CellSpec:
         raise ValueError(f"{source} is not valid JSON: {exc}") from None
     if not isinstance(data, dict):
         raise ValueError(f"{source} must be a JSON object")  # noqa: TRY004 - callers expect ValueError
+    version = data.get("version", 1)
+    if type(version) is not int or version != 1:
+        raise ValueError(
+            f"{source}: unsupported cell record version {version!r}; this plugin reads version 1"
+        )
     try:
         lattice = np.asarray(data.get("lattice"), dtype=float)
     except (TypeError, ValueError) as exc:
@@ -115,6 +120,7 @@ def cell_from_viewer(widget) -> CellSpec | None:
 def cell_to_json(lattice, origin=(0.0, 0.0, 0.0), pbc=(True, True, True)) -> str:
     return json.dumps(
         {
+            "version": 1,
             "lattice": [[float(v) for v in row] for row in np.asarray(lattice, dtype=float)],
             "origin": [float(v) for v in origin],
             "pbc": [bool(p) for p in pbc],
