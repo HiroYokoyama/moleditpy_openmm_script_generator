@@ -208,4 +208,4 @@ def test_incomplete_symmetry_falls_back_to_element_and_degree_groups(monkeypatch
     ion = {"name": "NAI", "atoms": [atom("NA", "Na", 1.0, 22.99)], "bonds": [], "angles": [], "torsions": []}
     _doc, result = _xml(document([t, ion]))
     kinds = sorted(e["kind"] for e in result.extras["FORM"])
-    assert kinds == ["angle", "angle", "angle", "nonbonded", "nonbonded", "torsion"]
+    assert kinds == ["angle", "angle", "angle", "bond", "bond", "nonbonded", "nonbonded", "torsion"]

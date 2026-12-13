@@ -127,14 +127,19 @@ def _parse_atom(raw: Any, where: str) -> MdffAtom:
     if not element:
         raise MdffError(f"{where} has no element")
     element = element[0].upper() + element[1:].lower()
+    mass = _number(raw.get("mass", 0.0), f"{where}.mass")
+    sigma = _number(raw.get("sigma", 0.0), f"{where}.sigma")
+    epsilon = _number(raw.get("epsilon", 0.0), f"{where}.epsilon")
+    if mass < 0.0 or sigma < 0.0 or epsilon < 0.0:
+        raise MdffError(f"{where} has negative mass/sigma/epsilon")
     return MdffAtom(
         name=str(raw.get("name", "") or element).strip(),
         element=element,
         type=str(raw.get("type", "") or element).strip(),
         charge=_number(raw.get("charge", 0.0), f"{where}.charge"),
-        mass=_number(raw.get("mass", 0.0), f"{where}.mass"),
-        sigma=_number(raw.get("sigma", 0.0), f"{where}.sigma"),
-        epsilon=_number(raw.get("epsilon", 0.0), f"{where}.epsilon"),
+        mass=mass,
+        sigma=sigma,
+        epsilon=epsilon,
     )
 
 
@@ -154,11 +159,14 @@ def _parse_type(raw: Any, position: int) -> MdffMoleculeType:
     bonds = []
     for i, bond in enumerate(raw.get("bonds") or []):
         w = f"{where} bond {i}"
+        r0 = _number(bond.get("r0"), f"{w}.r0")
+        if r0 < 0.0:
+            raise MdffError(f"{w}.r0 must be non-negative")
         bonds.append(
             (
                 _index(bond.get("i"), n, f"{w}.i"),
                 _index(bond.get("j"), n, f"{w}.j"),
-                _number(bond.get("r0"), f"{w}.r0"),
+                r0,
                 _number(bond.get("k"), f"{w}.k"),
             )
         )
@@ -177,13 +185,16 @@ def _parse_type(raw: Any, position: int) -> MdffMoleculeType:
     torsions = []
     for i, tor in enumerate(raw.get("torsions") or []):
         w = f"{where} torsion {i}"
+        periodicity = _integer(tor.get("periodicity"), f"{w}.periodicity")
+        if periodicity < 1:
+            raise MdffError(f"{w}.periodicity must be >= 1")
         torsions.append(
             (
                 _index(tor.get("i"), n, f"{w}.i"),
                 _index(tor.get("j"), n, f"{w}.j"),
                 _index(tor.get("k_atom"), n, f"{w}.k_atom"),
                 _index(tor.get("l"), n, f"{w}.l"),
-                _integer(tor.get("periodicity"), f"{w}.periodicity"),
+                periodicity,
                 _number(tor.get("phase", 0.0), f"{w}.phase"),
                 _number(tor.get("k"), f"{w}.k"),
                 bool(tor.get("improper", False)),

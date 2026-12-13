@@ -672,7 +672,13 @@ class OpenMMScriptDialog(QDialog):
                 handle.write(text)
         return True
 
+    def _flush_pending_preview(self):
+        if self._timer.isActive():
+            self._timer.stop()
+            self.update_preview()
+
     def save_files(self):
+        self._flush_pending_preview()
         if self._result is None or not self._result.ok:
             QMessageBox.warning(self, "OpenMM Script Generator", "Fix the errors shown in Summary first.")
             return
@@ -703,6 +709,7 @@ class OpenMMScriptDialog(QDialog):
         return sys.executable
 
     def run_check(self):
+        self._flush_pending_preview()
         if self._result is None or not self._result.ok:
             return
         python = self._python()
