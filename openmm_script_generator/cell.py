@@ -141,7 +141,18 @@ def box_from_cell(coords: np.ndarray, spec: CellSpec) -> Box:
     lengths, angles = lattice_parameters(lattice)
     standard = cell_vectors(lengths, angles)
     fractional = (np.asarray(coords, dtype=float) - spec.origin) @ np.linalg.inv(lattice)
-    box = Box(fractional @ standard, tuple(lengths), tuple(angles), spec.source)
+    rotated_coords = fractional @ standard
+    # Enforce OpenMM reduced periodic box vector conditions:
+    # a_x >= 2|b_x|, a_x >= 2|c_x|, b_y >= 2|c_y| via unimodular lattice reduction.
+    a_v, b_v, c_v = standard[0].copy(), standard[1].copy(), standard[2].copy()
+    c_v = c_v - round(c_v[1] / b_v[1]) * b_v if b_v[1] else c_v
+    c_v = c_v - round(c_v[0] / a_v[0]) * a_v if a_v[0] else c_v
+    b_v = b_v - round(b_v[0] / a_v[0]) * a_v if a_v[0] else b_v
+    reduced = np.vstack([a_v, b_v, c_v])
+    reduced_applied = not np.allclose(reduced, standard, atol=1e-6)
+    if reduced_applied:
+        lengths, angles = lattice_parameters(reduced)
+    box = Box(rotated_coords, tuple(lengths), tuple(angles), spec.source)
     if not all(spec.pbc):
         box.notes.append(
             f"The cell from {spec.source} is not periodic along every axis; OpenMM is "
@@ -151,6 +162,10 @@ def box_from_cell(coords: np.ndarray, spec: CellSpec) -> Box:
         box.notes.append(
             "The cell was rotated into OpenMM's orientation (a along x, b in the xy plane); "
             "coordinates were rotated with it."
+        )
+    if reduced_applied:
+        box.notes.append(
+            "The triclinic cell was reduced to OpenMM's reduced box vector form."
         )
     return box
 

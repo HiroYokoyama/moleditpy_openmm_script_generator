@@ -64,9 +64,10 @@ def write_pdb(
             if formal_charges is not None and formal_charges[atom]:
                 q = int(formal_charges[atom])
                 charge = f"{abs(q)}{'+' if q > 0 else '-'}"
+            icode = (residue.icode or " ")[:1]
             lines.append(
                 f"{record}{_format_index(serial, 5)} {_atom_name_field(name, element)} "
-                f"{residue.resname:<4s}{residue.chain[:1]}{resseq}    "
+                f"{residue.resname:<4s}{residue.chain[:1]}{resseq}{icode}   "
                 f"{x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00          {element.upper():>2s}{charge:2s}"
             )
         previous_chain = residue.chain

@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from .ffxml import RESERVED_RESIDUE_NAMES
+from .ffxml import RESERVED_RESIDUE_NAMES, _unique_atom_name
 
 STANDARD_POLYMER_RESIDUES = frozenset(
     [
@@ -125,6 +125,7 @@ class Residue:
     names: list[str]
     chain: str = "A"
     resseq: int = 1
+    icode: str = ""
     template: str | None = None  # pinned ForceField template name (mdff only)
     label: str = ""  # fragment identity (canonical SMILES when known)
 
@@ -203,11 +204,12 @@ def _water_names(atoms, elements) -> list[str]:
 
 def _element_names(atoms, elements) -> list[str]:
     counters: dict[str, int] = {}
+    used: set[str] = set()
     names = []
     for a in atoms:
-        element = elements[a].upper()
-        counters[element] = counters.get(element, 0) + 1
-        names.append(f"{element}{counters[element]}"[:4])
+        name = _unique_atom_name(elements[a], counters, used)
+        used.add(name)
+        names.append(name)
     return names
 
 
@@ -303,7 +305,7 @@ def build_system(
                 continue
             names = _unique_names([i.name.strip().upper() for i in infos], atoms, elements)
             if resname in STANDARD_POLYMER_RESIDUES:
-                residues.append(Residue(resname, "protein", atoms, names, chain, key[2]))
+                residues.append(Residue(resname, "protein", atoms, names, chain, key[2], icode=key[3]))
                 continue
             signature = _signature(atoms, names, elements, bonded, resname)
             residues.append(

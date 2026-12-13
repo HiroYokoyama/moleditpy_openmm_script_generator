@@ -138,9 +138,9 @@ def generate(
     if box.periodic:
         width = _min_width(box.lengths, box.angles)
         cutoff_a = float(settings.get("cutoff", 1.0)) * 10.0
-        if method != "NoCutoff" and cutoff_a * 2.0 > width:
+        if method in PERIODIC_METHODS and cutoff_a * 2.0 >= width:
             out.errors.append(
-                f"The cutoff ({cutoff_a / 10:.2f} nm) must be at most half the smallest box width "
+                f"The cutoff ({cutoff_a / 10:.2f} nm) must be strictly less than half the smallest box width "
                 f"({width / 10:.3f} nm). Use a larger box or a shorter cutoff."
             )
         if method in ("NoCutoff", "CutoffNonPeriodic"):
@@ -160,6 +160,11 @@ def generate(
         out.errors.append(
             "Water or ions outside the moleditpy-mdff file need a water model "
             "(the water files also hold the ion parameters)."
+        )
+    if counts.get("ion") and family == "none":
+        out.errors.append(
+            "Ions outside the moleditpy-mdff file need Amber14 or CHARMM36 "
+            "(standalone water XML files do not include ion parameters)."
         )
     others = system.other_residue_names()
     generator = settings.get("small_molecule_generator", "none")
@@ -204,23 +209,43 @@ def generate(
     if settings.get("barostat") and settings.get("integrator") == "Verlet":
         out.warnings.append("A barostat with the Verlet integrator gives NPH, not NPT.")
 
+    if doc is not None and doc.combination_rule == 1:
+        out.errors.append(
+            "Combination rule 1 (C6/C12) in moleditpy-mdff is not supported by OpenMM script generation."
+        )
     # 6. files
     pdb_name = f"{base}.pdb"
     ffxml_name = f"{base}_mdff.xml" if ffres is not None and assignment is not None else None
     templates = {}
     extras = {}
+    bond_defs = dict(system.bond_definitions)
+    pdb_bonds = list(data.bonds)
     if ffxml_name:
         out.files[ffxml_name] = ffres.xml
         used = {r.resname for r in system.residues if r.kind == "mdff"}
         templates = {i.resname: i.template for i in ffres.templates.values() if i.resname in used}
         extras = {k: v for k, v in ffres.extras.items() if k in used}
+        mdff_defs = ffres.bond_definitions(doc)
+        for resname in used:
+            bond_defs.pop(resname, None)
+        bond_defs.update({k: v for k, v in mdff_defs.items() if k in used})
+        # Use mdff bonds for mdff residues in PDB CONECT records as well.
+        mdff_atoms = {a for r in system.residues if r.kind == "mdff" for a in r.atoms}
+        pdb_bonds = [b for b in data.bonds if b[0] not in mdff_atoms and b[1] not in mdff_atoms]
+        for r in system.residues:
+            if r.kind == "mdff":
+                mt = doc.type_by_name(r.label)
+                if mt is not None:
+                    for i, j, _r0, _k in mt.bonds:
+                        if i < len(r.atoms) and j < len(r.atoms):
+                            pdb_bonds.append((r.atoms[i], r.atoms[j]))
     out.files[pdb_name] = write_pdb(
         system,
         data.elements,
         box.coords,
         box.lengths,
         box.angles,
-        data.bonds,
+        pdb_bonds,
         data.title,
         data.formal_charges,
     )
@@ -230,9 +255,10 @@ def generate(
         ffxml_name,
         templates,
         extras,
-        system.bond_definitions,
+        bond_defs,
         sdf_files,
         box.periodic,
+        combination_rule=doc.combination_rule if (doc is not None and ffxml_name) else 2,
     )
     pieces = [f"{system.n_atoms} atoms in {len(system.residues)} residues"]
     kinds = [

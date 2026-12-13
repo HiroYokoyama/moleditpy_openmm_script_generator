@@ -185,6 +185,41 @@ def assign_residue_names(doc: MdffDocument, taken=()) -> dict[str, str]:
     return result
 
 
+_BASE36 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def _to_base36(n: int) -> str:
+    if n <= 0:
+        return "0"
+    chars = []
+    while n:
+        n, rem = divmod(n, 36)
+        chars.append(_BASE36[rem])
+    return "".join(reversed(chars))
+
+
+def _unique_atom_name(element: str, counters: dict[str, int], used: set[str]) -> str:
+    """Generate a collision-free <=4-character PDB atom name without infinite loops."""
+    prefix = "".join(c for c in element.upper() if c.isalnum())[:2] or "X"
+    width = max(1, 4 - len(prefix))
+    limit = 36 ** width
+    while True:
+        counters[prefix] = counters.get(prefix, 0) + 1
+        c = counters[prefix]
+        if c < limit:
+            name = f"{prefix}{_to_base36(c)}"
+        else:
+            fallback = counters.get("__any__", 0) + 1
+            counters["__any__"] = fallback
+            if fallback >= 36 ** 4:
+                raise ValueError(
+                    "A single residue has more than 1,679,615 atoms; cannot assign unique 4-char PDB names."
+                )
+            name = _to_base36(fallback).rjust(4, "0")
+        if name not in used:
+            return name
+
+
 def assign_atom_names(mol_type: MdffMoleculeType, water: bool = False) -> list[str]:
     """Unique atom names of at most four characters, stable for one type."""
     if water:
@@ -203,12 +238,7 @@ def assign_atom_names(mol_type: MdffMoleculeType, water: bool = False) -> list[s
     for atom in mol_type.atoms:
         name = _sanitize(atom.name, 4) if atom.name else ""
         if not name or name in used:
-            element = atom.element.upper()
-            while True:
-                counters[element] = counters.get(element, 0) + 1
-                name = f"{element}{counters[element]}"[:4]
-                if name not in used:
-                    break
+            name = _unique_atom_name(atom.element, counters, used)
         used.add(name)
         names.append(name)
     return names
@@ -295,7 +325,25 @@ def build_ffxml(doc: MdffDocument, residue_names: dict[str, str] | None = None) 
                 f'   <Atom name={quoteattr(name)} type={quoteattr(t)} charge="{_fmt(atom.charge)}"/>'
             )
         bonded = set()
-        for i, j, r0, k in mol_type.bonds:
+        effective_bonds = list(mol_type.bonds)
+        effective_angles = list(mol_type.angles)
+        if (
+            not effective_bonds
+            and isinstance(mol_type.settles, dict)
+            and "doh" in mol_type.settles
+            and "dhh" in mol_type.settles
+            and mol_type.n_atoms >= 3
+        ):
+            o = int(mol_type.settles.get("i", 0))
+            doh = float(mol_type.settles["doh"])
+            dhh = float(mol_type.settles["dhh"])
+            hs = [idx for idx in range(mol_type.n_atoms) if idx != o][:2]
+            if len(hs) == 2 and doh > 0 and 0 < dhh <= 2.0 * doh:
+                effective_bonds.append((o, hs[0], doh, 0.0))
+                effective_bonds.append((o, hs[1], doh, 0.0))
+                cos_t = max(-1.0, min(1.0, 1.0 - (dhh * dhh) / (2.0 * doh * doh)))
+                effective_angles.append((hs[0], o, hs[1], math.degrees(math.acos(cos_t)), 0.0))
+        for i, j, r0, k in effective_bonds:
             key = frozenset((i, j))
             if i == j:
                 warnings.append(f"{mol_type.name}: bond {i}-{j} joins an atom to itself; skipped.")
@@ -305,15 +353,22 @@ def build_ffxml(doc: MdffDocument, residue_names: dict[str, str] | None = None) 
                 continue
             bonded.add(key)
             residue.append(f"   <Bond atomName1={quoteattr(names[i])} atomName2={quoteattr(names[j])}/>")
-            bond_lines.append(
-                f"  <Bond type1={quoteattr(types[i])} type2={quoteattr(types[j])} "
-                f'length="{_fmt(r0)}" k="{_fmt(k)}"/>'
-            )
+            if not symmetry.bond_invariant((i, j)):
+                bond_lines.append(
+                    f"  <Bond type1={quoteattr(types[i])} type2={quoteattr(types[j])} "
+                    f'length="{_fmt(r0)}" k="0.0"/>'
+                )
+                extra.append({"kind": "bond", "atoms": [names[i], names[j]], "length": r0, "k": k})
+            else:
+                bond_lines.append(
+                    f"  <Bond type1={quoteattr(types[i])} type2={quoteattr(types[j])} "
+                    f'length="{_fmt(r0)}" k="{_fmt(k)}"/>'
+                )
         residue.append("  </Residue>")
         residues.extend(residue)
 
         seen_angles = set()
-        for i, j, k_atom, theta0, k in mol_type.angles:
+        for i, j, k_atom, theta0, k in effective_angles:
             key = _chain_key((i, j, k_atom))
             chain = frozenset((i, j)) in bonded and frozenset((j, k_atom)) in bonded
             if not chain or key in seen_angles or not symmetry.angle_invariant((i, j, k_atom)):
@@ -383,8 +438,7 @@ def build_ffxml(doc: MdffDocument, residue_names: dict[str, str] | None = None) 
                 improper_charmm.append(_torsion_line("Improper", [types[a] for a in atoms], terms))
 
         for i, j, r0 in mol_type.constraints:
-            if frozenset((i, j)) not in bonded:
-                extra.append({"kind": "constraint", "atoms": [names[i], names[j]], "length": r0})
+            extra.append({"kind": "constraint", "atoms": [names[i], names[j]], "length": r0})
 
         if not extra:
             extras.pop(resname, None)
@@ -494,6 +548,9 @@ class _Symmetry:
             for a in range(n):
                 groups.setdefault(self.group[a], []).append(a)
             self.free = {a for g in groups.values() if len(g) > 1 for a in g}
+        self.bonds: dict[tuple, list] = {}
+        for i, j, r0, kk in mol_type.bonds:
+            self.bonds.setdefault(_chain_key((i, j)), []).append((round(r0, 9), round(kk, 6)))
         self.angles: dict[tuple, list] = {}
         for i, j, k, theta0, kk in mol_type.angles:
             self.angles.setdefault(_chain_key((i, j, k)), []).append((round(theta0, 9), round(kk, 6)))
@@ -503,7 +560,7 @@ class _Symmetry:
                 continue
             key = (_chain_key((i, j, k, l)), improper)
             self.torsions.setdefault(key, []).append((n_, round(phase, 9), round(kk, 6)))
-        for table in (self.angles, self.torsions):
+        for table in (self.bonds, self.angles, self.torsions):
             for value in table.values():
                 value.sort()
 
@@ -533,6 +590,12 @@ class _Symmetry:
         return any(
             abs(atoms[a].mass - atoms[b].mass) > 1e-9 for perm in self.perms for a, b in enumerate(perm)
         )
+
+    def bond_invariant(self, atoms) -> bool:
+        if not self.complete:
+            return self._atoms_fixed(atoms)
+        reference = self.bonds.get(_chain_key(atoms))
+        return all(self.bonds.get(_chain_key(tuple(p[a] for a in atoms))) == reference for p in self.perms)
 
     def angle_invariant(self, atoms) -> bool:
         if not self.complete:

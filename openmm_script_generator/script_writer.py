@@ -23,6 +23,7 @@ def build_config(
     bond_definitions: dict[str, list] | None = None,
     sdf_files: dict[str, str] | None = None,
     periodic: bool = False,
+    combination_rule: int = 2,
 ) -> dict:
     """The ``CONFIG`` dictionary written into the script."""
     base = settings.get("base_name") or "system"
@@ -34,6 +35,7 @@ def build_config(
         "pdb": pdb_name,
         "forcefield_files": forcefield_files(settings),
         "mdff_xml": ffxml_name or "",
+        "combination_rule": int(combination_rule),
         "templates": dict(templates or {}),
         "bond_definitions": {k: [list(p) for p in v] for k, v in (bond_definitions or {}).items()},
         "extra_terms": dict(extra_terms or {}),
@@ -258,13 +260,56 @@ def add_extra_terms(openmm, unit, system, topology):
                     system.addForce(torsions)
                 torsions.addTorsion(*atoms, term["periodicity"], term["phase"], term["k"])
             elif kind == "constraint":
-                system.addConstraint(atoms[0], atoms[1], term["length"])
+                existing = {
+                    frozenset(system.getConstraintParameters(idx)[:2])
+                    for idx in range(system.getNumConstraints())
+                }
+                if frozenset((atoms[0], atoms[1])) not in existing:
+                    system.addConstraint(atoms[0], atoms[1], term["length"])
             elif kind == "nonbonded":
                 fixes[atoms[0]] = term
             count += 1
     if fixes:
         fix_nonbonded(openmm, system, topology, fixes)
     return count
+
+
+def apply_geometric_lj(openmm, unit, system):
+    """Replace NonbondedForce LJ with OPLS geometric combining rules (sigma_ij = sqrt(sigma_i * sigma_j))."""
+    nb = next((f for f in system.getForces() if isinstance(f, openmm.NonbondedForce)), None)
+    if nb is None:
+        return
+    custom = openmm.CustomNonbondedForce(
+        "4*sqrt(epsilon1*epsilon2)*((sqrt(sigma1*sigma2)/r)^12 - (sqrt(sigma1*sigma2)/r)^6)"
+    )
+    custom.addPerParticleParameter("sigma")
+    custom.addPerParticleParameter("epsilon")
+    method = nb.getNonbondedMethod()
+    if method == openmm.NonbondedForce.NoCutoff:
+        custom.setNonbondedMethod(openmm.CustomNonbondedForce.NoCutoff)
+    elif method == openmm.NonbondedForce.CutoffNonPeriodic:
+        custom.setNonbondedMethod(openmm.CustomNonbondedForce.CutoffNonPeriodic)
+    else:
+        custom.setNonbondedMethod(openmm.CustomNonbondedForce.CutoffPeriodic)
+    if method != openmm.NonbondedForce.NoCutoff:
+        custom.setCutoffDistance(nb.getCutoffDistance())
+    custom.setUseLongRangeCorrection(nb.getUseDispersionCorrection())
+    sigmas = []
+    for i in range(nb.getNumParticles()):
+        q, s, e = nb.getParticleParameters(i)
+        s_val = s.value_in_unit(unit.nanometer)
+        e_val = e.value_in_unit(unit.kilojoule_per_mole)
+        sigmas.append(s_val)
+        custom.addParticle([s_val, e_val])
+        nb.setParticleParameters(i, q, s, 0.0 * unit.kilojoule_per_mole)
+    for k in range(nb.getNumExceptions()):
+        p1, p2, qq, s, e = nb.getExceptionParameters(k)
+        custom.addExclusion(p1, p2)
+        e_val = e.value_in_unit(unit.kilojoule_per_mole)
+        if e_val != 0.0:
+            geom_s = math.sqrt(sigmas[p1] * sigmas[p2]) * unit.nanometer
+            nb.setExceptionParameters(k, p1, p2, qq, geom_s, e)
+    system.addForce(custom)
 
 
 def fix_nonbonded(openmm, system, topology, fixes):
@@ -281,6 +326,7 @@ def fix_nonbonded(openmm, system, topology, fixes):
         a, b = bond[0].index, bond[1].index
         neighbours.setdefault(a, set()).add(b)
         neighbours.setdefault(b, set()).add(a)
+    geometric = CONFIG.get("combination_rule", 2) == 3
     for k in range(force.getNumExceptions()):
         p1, p2, _qq, _sigma, _eps = force.getExceptionParameters(k)
         if p1 not in fixes and p2 not in fixes:
@@ -293,10 +339,11 @@ def fix_nonbonded(openmm, system, topology, fixes):
         term = fixes.get(p1) or fixes.get(p2)
         q1, s1, e1 = force.getParticleParameters(p1)
         q2, s2, e2 = force.getParticleParameters(p2)
+        sigma14 = (s1 * s2).sqrt() if geometric else (s1 + s2) / 2.0
         force.setExceptionParameters(
             k, p1, p2,
             q1 * q2 * term["coulomb14"],
-            (s1 + s2) / 2.0,
+            sigma14,
             (e1 * e2).sqrt() * term["lj14"],
         )
 
@@ -446,6 +493,8 @@ def main(argv=None):
         if isinstance(force, openmm.NonbondedForce) and periodic:
             force.setUseDispersionCorrection(CONFIG["dispersion_correction"])
     n_extra = add_extra_terms(openmm, unit, system, topology)
+    if CONFIG.get("combination_rule", 2) == 3:
+        apply_geometric_lj(openmm, unit, system)
     if CONFIG["barostat"]:
         system.addForce(
             openmm.MonteCarloBarostat(
@@ -522,6 +571,8 @@ def main(argv=None):
     print("Finished in %.1f s" % (time.time() - started))
 
     state = simulation.context.getState(getPositions=True, getVelocities=True, enforcePeriodicBox=periodic)
+    if periodic:
+        topology.setPeriodicBoxVectors(state.getPeriodicBoxVectors())
     with open(here(CONFIG["final_pdb"]), "w") as handle:
         app.PDBFile.writeFile(topology, state.getPositions(), handle)
     simulation.saveState(here(CONFIG["final_state"]))
