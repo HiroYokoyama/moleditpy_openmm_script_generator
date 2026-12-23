@@ -185,6 +185,54 @@ def test_pdb_columns_cryst1_ter_and_conect():
     assert lines[-1] == "END"
 
 
+def _peptide_pdb(residues):
+    """PDB records of residues given as (name, atom names, chain), numbered with a gap of 5."""
+    elements, infos = [], []
+    for k, (resname, names, chain) in enumerate(residues):
+        for name in names:
+            elements.append(name[0])
+            infos.append(ResidueInfo(resname, name, 1 + 5 * k, chain))
+    system = build_system(elements, [], infos)
+    text = write_pdb(system, elements, np.zeros((len(elements), 3)))
+    records = []
+    for line in text.splitlines():
+        if line.startswith(("ATOM", "HETATM")):
+            label = (line[17:21].strip(), int(line[22:26]))
+            if not records or records[-1] != label:
+                records.append(label)
+        elif line == "TER":
+            records.append("TER")
+    return records
+
+
+@pytest.mark.parametrize("oxygen", ["OXT", "OT2", "OC2", "O2"])
+def test_ter_after_a_chain_end_inside_one_chain_id(oxygen):
+    # A gap prepared with charged ends keeps its chain ID; OpenMM needs the TER.
+    records = _peptide_pdb(
+        [
+            ("GLY", ["N", "CA", "C", "O"], "A"),
+            ("ALA", ["N", "CA", "C", "O", oxygen], "A"),
+            ("GLY", ["N", "CA", "C", "O"], "A"),
+            ("ALA", ["N", "CA", "C", "O", oxygen], "A"),
+        ]
+    )
+    assert records == [("GLY", 1), ("ALA", 6), "TER", ("GLY", 11), ("ALA", 16), "TER"]
+
+
+def test_ter_after_an_nme_cap():
+    records = _peptide_pdb([("NME", ["N", "C"], "A"), ("ALA", ["N", "CA", "C", "O"], "A")])
+    assert records == [("NME", 1), "TER", ("ALA", 6), "TER"]
+
+
+def test_no_extra_ter_inside_a_chain_or_a_nucleic_strand():
+    # O2 of cytosine is a base atom, not a chain end.
+    strand = [("DC", ["P", "C2", "O2", "O3'"], "B"), ("DC", ["P", "C2", "O2", "O3'"], "B")]
+    records = _peptide_pdb(
+        [("ALA", ["N", "CA", "C", "O"], "A"), ("ALA", ["N", "CA", "C", "O", "OXT"], "A"), *strand]
+    )
+    assert records == [("ALA", 1), ("ALA", 6), "TER", ("DC", 11), ("DC", 16), "TER"]
+
+
 def test_large_serials_switch_to_hex_and_skip_conect():
     n = 100002
     elements = ["Ar"] * n

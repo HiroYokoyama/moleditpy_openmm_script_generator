@@ -65,7 +65,7 @@ class FakeContext:
 
 
 def test_metadata():
-    assert plugin.PLUGIN_VERSION == "0.2.3"
+    assert plugin.PLUGIN_VERSION == "0.2.4"
     assert plugin.PLUGIN_AUTHOR == "HiroYokoyama"
     assert plugin.PLUGIN_LICENSE == "LGPL-3.0-or-later"
     assert plugin.PLUGIN_SUPPORTED_MOLEDITPY_VERSION == ">=5.0.0, <6.0.0"
@@ -162,6 +162,20 @@ def test_open_dialog_is_a_singleton(qapp, monkeypatch, tmp_path):
     assert ctx.windows[plugin.WINDOW_ID] is first
     assert "settings" in ctx.handlers["save"]()
     first.close()
+
+
+def test_reset_clears_the_preview_of_an_open_dialog(qapp, monkeypatch, tmp_path):
+    monkeypatch.setattr(plugin, "SETTINGS_FILE", str(tmp_path / "settings.json"))
+    ctx = FakeContext(_ethanol())
+    plugin.initialize(ctx)
+    plugin._open_dialog(None)
+    dlg = ctx.windows[plugin.WINDOW_ID]
+    assert "HETATM" in dlg.pdb_view.toPlainText()
+    ctx.current_molecule = None
+    ctx.handlers["reset"]()
+    assert "HETATM" not in dlg.pdb_view.toPlainText()
+    assert "No molecule" in dlg.messages.toPlainText()
+    dlg.close()
 
 
 def test_molecule_data_extracts_residue_info_and_sdf():

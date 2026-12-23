@@ -10,7 +10,7 @@ import logging
 import os
 
 PLUGIN_NAME = "OpenMM Script Generator"
-PLUGIN_VERSION = "0.2.3"
+PLUGIN_VERSION = "0.2.4"
 PLUGIN_AUTHOR = "HiroYokoyama"
 PLUGIN_DESCRIPTION = (
     "Writes a self-contained OpenMM run script and a PDB (with CRYST1) from the current "
@@ -185,7 +185,7 @@ def initialize(context):
         dlg = context.get_window(WINDOW_ID)
         if dlg is not None and dlg.isVisible():
             if hasattr(dlg, "_mdff_cache"):
-                dlg._mdff_cache.clear()
+                dlg._mdff_cache = (None, None, None)
             if hasattr(dlg, "update_preview"):
                 dlg.update_preview()
             return
