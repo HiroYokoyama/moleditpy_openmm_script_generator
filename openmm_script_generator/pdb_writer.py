@@ -10,6 +10,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+#: Names of the second carboxylate oxygen that OpenMM reads as OXT.
+_TERMINAL_OXYGENS = frozenset({"OXT", "O2", "OT2", "OCT2", "OC2", "OT"})
+
 
 def _format_index(index: int, places: int) -> str:
     if index < 10**places:
@@ -23,6 +26,16 @@ def _atom_name_field(name: str, element: str) -> str:
     if len(name) < 4 and len(element) == 1:
         return f" {name:<3s}"
     return f"{name:<4s}"[:4]
+
+
+def _ends_chain(residue) -> bool:
+    """True for a residue that no other residue can follow in the same chain."""
+    if residue.kind != "protein":
+        return False
+    if residue.resname in ("NME", "NMA"):
+        return True
+    # O2 is also a base atom of C, T and U, so look at amino acids only.
+    return "CA" in residue.names and not _TERMINAL_OXYGENS.isdisjoint(residue.names)
 
 
 def write_pdb(
@@ -48,10 +61,15 @@ def write_pdb(
     serial = 0
     previous_chain = None
     previous_kind = None
+    previous_ends_chain = False
     for residue in system.residues:
         record = "HETATM" if residue.hetero else "ATOM  "
+        # OpenMM bonds C and N of consecutive residues of one chain at any distance,
+        # so a chain break or a second copy with the same chain ID needs a TER too.
         if previous_chain is not None and (
-            residue.chain != previous_chain or (previous_kind == "protein") != (residue.kind == "protein")
+            residue.chain != previous_chain
+            or (previous_kind == "protein") != (residue.kind == "protein")
+            or previous_ends_chain
         ):
             lines.append("TER")
         resseq = f"{residue.resseq % 10000:4d}"
@@ -72,6 +90,7 @@ def write_pdb(
             )
         previous_chain = residue.chain
         previous_kind = residue.kind
+        previous_ends_chain = _ends_chain(residue)
     lines.append("TER")
 
     if serial <= 99999 and bonds:
