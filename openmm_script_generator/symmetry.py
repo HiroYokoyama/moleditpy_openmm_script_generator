@@ -65,38 +65,31 @@ def automorphisms(
     results: list[tuple[int, ...]] = []
     mapping = [-1] * n
     used = [False] * n
-    complete = True
-
-    def extend(depth: int) -> bool:
-        nonlocal complete
-        if depth == n:
-            results.append(tuple(mapping))
-            if len(results) >= limit:
-                complete = False
-                return False
-            return True
-        atom = order[depth]
-        for candidate in by_color[colors[atom]]:
-            if used[candidate]:
-                continue
-            ok = True
-            for nb in neighbours[atom]:
-                image = mapping[nb]
-                if image >= 0 and image not in adjacency[candidate]:
-                    ok = False
-                    break
-            if not ok:
-                continue
-            mapping[atom] = candidate
-            used[candidate] = True
-            if not extend(depth + 1):
-                return False
+    # One iterator over the candidates per mapped atom; a loop, because large
+    # molecules exceed Python's recursion limit.
+    stack = [iter(by_color[colors[order[0]]])] if n else []
+    while stack:
+        atom = order[len(stack) - 1]
+        if mapping[atom] >= 0:
+            used[mapping[atom]] = False
             mapping[atom] = -1
-            used[candidate] = False
-        return True
-
-    extend(0)
-    return results, complete
+        for candidate in stack[-1]:
+            if not used[candidate] and all(
+                mapping[nb] < 0 or mapping[nb] in adjacency[candidate] for nb in neighbours[atom]
+            ):
+                break
+        else:
+            stack.pop()
+            continue
+        mapping[atom] = candidate
+        used[candidate] = True
+        if len(stack) < n:
+            stack.append(iter(by_color[colors[order[len(stack)]]]))
+            continue
+        results.append(tuple(mapping))
+        if len(results) >= limit:
+            return results, False
+    return results or [()], True
 
 
 def equivalence_classes(n: int, perms: Sequence[tuple[int, ...]]) -> list[int]:

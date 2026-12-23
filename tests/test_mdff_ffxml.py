@@ -155,6 +155,26 @@ def test_improper_centre_position_maps_to_an_exact_ordering(improper, ordering, 
     assert got == expected
 
 
+@pytest.mark.parametrize(
+    "improper, element, in_xml",
+    [
+        ((1, 2, 0, 3), "F", True),  # O, H: kept in this order
+        ((2, 1, 0, 3), "F", False),  # H is lighter than O: exchanged
+        ((3, 1, 0, 2), "C", True),  # carbon stays first
+        ((1, 3, 0, 2), "C", False),  # carbon is moved to the front
+        ((1, 3, 0, 2), "O", False),  # equal elements: the order depends on the matching
+    ],
+)
+def test_impropers_openmm_would_reorder_are_added_by_name(improper, element, in_xml):
+    t = formaldehyde([improper])
+    t["atoms"][3].update(name="X", element=element, type=element)
+    _doc, result = _xml(document([t]))
+    assert ("<Improper" in result.xml) is in_xml
+    torsions = [e for e in result.extras.get("FORM", []) if e["kind"] == "torsion"]
+    names = [("C", "O", "H1", "X")[a] for a in improper]
+    assert [e["atoms"] for e in torsions] == ([] if in_xml else [names])
+
+
 def test_several_impropers_on_one_centre_become_extra_terms():
     t = formaldehyde([(1, 2, 0, 3), (2, 3, 0, 1)])
     _doc, result = _xml(document([t]))
@@ -221,6 +241,12 @@ def test_automorphisms_of_ethanol_and_benzene():
     assert complete and len(perms) == 12
     perms, complete = automorphisms(["C"] * 6 + ["H"] * 6, ring, limit=5)
     assert not complete and len(perms) == 5
+
+
+def test_automorphisms_of_a_long_chain():
+    n = 3000
+    perms, complete = automorphisms(["C"] * n + ["O"], [(i, i + 1) for i in range(n)])
+    assert complete and perms == [tuple(range(n + 1))]
 
 
 def test_incomplete_symmetry_falls_back_to_element_and_degree_groups(monkeypatch):

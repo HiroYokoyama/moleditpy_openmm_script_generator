@@ -8,6 +8,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -152,6 +153,152 @@ def test_without_mdff_small_molecules_are_reported_and_sdf_written_for_openmmfor
 def _pdb_coords(result):
     lines = [x for x in result.files["system.pdb"].splitlines() if x.startswith(("ATOM", "HETATM"))]
     return np.array([[float(x[30:38]), float(x[38:46]), float(x[46:54])] for x in lines])
+
+
+def _config(result):
+    namespace = {}
+    text = result.files["run_system.py"].split("HERE = ")[0]
+    exec(compile(text, "cfg", "exec"), namespace)  # noqa: S102
+    return namespace["CONFIG"]
+
+
+@pytest.mark.parametrize("method", ["NoCutoff", "CutoffNonPeriodic"])
+def test_barostat_is_left_out_with_a_non_periodic_method(method):
+    result = generate(_data(), _settings(barostat=True, nonbonded_method=method), "0.1.0", _doc())
+    assert result.ok and _config(result)["barostat"] is False
+    assert any("barostat cannot be used" in w for w in result.warnings)
+
+
+def _water_data():
+    data = _data()
+    return MoleculeData(data.elements[9:], data.coords[9:], [(i - 9, j - 9) for i, j in BONDS[8:]])
+
+
+def test_charmm36_limits():
+    charmm = {"protein_ff": "charmm36"}
+    result = generate(_water_data(), _settings(**charmm), "0.1.0")
+    assert result.ok and _config(result)["dispersion_correction"] is False
+    assert any("without a long-range dispersion" in line for line in result.summary)
+    result = generate(_water_data(), _settings(nonbonded_method="LJPME", **charmm), "0.1.0")
+    assert any("LJ-PME" in e for e in result.errors)
+    raw = example("ethanol_water_nacl.mdff.json")
+    raw.update(fudge_lj=1.0, fudge_qq=1.0)  # the 1-4 scales of CHARMM
+    result = generate(_data(), _settings(**charmm), "0.1.0", mdff.parse_mdff(raw))
+    assert len(result.errors) == 1 and "no Lennard-Jones types" in result.errors[0]
+
+
+def test_ljpme_with_geometric_mixing_and_kept_constraints_are_reported():
+    raw = example("ethanol_water_nacl.mdff.json")
+    raw["combination_rule"] = 3
+    raw["molecule_types"][0]["constraints"] = [{"i": 0, "j": 3, "r0": 0.109}]
+    settings = _settings(nonbonded_method="LJPME", constraints="None")
+    result = generate(_data(), settings, "0.1.0", mdff.parse_mdff(raw))
+    assert any("plain cutoff" in w for w in result.warnings)
+    assert not any("cannot be expressed" in w for w in result.warnings)
+    assert any("Constraints of the moleditpy-mdff file are kept" in line for line in result.summary)
+
+
+class _Residue:
+    def __init__(self, name, atoms=()):
+        self.name, self.id, self._atoms = name, "1", atoms
+
+    def atoms(self):
+        return self._atoms
+
+
+class _Topology:
+    def __init__(self, names, atoms=()):
+        self._residues = [_Residue(name, atoms) for name in names]
+
+    def residues(self):
+        return self._residues
+
+    def getNumAtoms(self):
+        return 0
+
+
+def _script_namespace(result):
+    namespace = {"__name__": "script", "__file__": "run_system.py"}
+    exec(compile(result.files["run_system.py"], "run_system.py", "exec"), namespace)  # noqa: S102
+    return namespace
+
+
+def test_small_molecule_generator_comes_before_added_hydrogens():
+    data = _data()
+    data.sdf_for_atoms = lambda atoms: "$$$$\n"
+    settings = _settings(add_hydrogens=True, small_molecule_generator="smirnoff", water_model="tip4pew")
+    script = _script_namespace(generate(data, settings, "0.1.0"))
+    script["CONFIG"]["templates"] = {"HOH": "MDFF_SOL"}
+    calls = []
+
+    class Stop(Exception):
+        pass
+
+    class Modeller:
+        def __init__(self, topology, positions):
+            self.topology, self.positions = topology, positions
+
+        def addHydrogens(self, forcefield=None, pH=7.0, residueTemplates=None):
+            calls.append(("hydrogens", list(residueTemplates.values())))
+
+        def addExtraParticles(self, forcefield, residueTemplates=None):
+            calls.append(("particles", list(residueTemplates.values())))
+
+        def delete(self, residues):
+            raise Stop
+
+    pdb = SimpleNamespace(topology=_Topology(["L01", "HOH"]), positions=[])
+    app = SimpleNamespace(PDBFile=lambda path: pdb, Modeller=Modeller)
+    script["import_openmm"] = lambda: (SimpleNamespace(__version__="0"), app, None)
+    script["load_bond_definitions"] = lambda app: None
+    script["build_forcefield"] = lambda app: None
+    script["add_small_molecule_generator"] = lambda ff, needed: calls.append(("generator", sorted(needed)))
+    with pytest.raises(Stop):
+        script["main"]([])
+    assert calls == [("generator", ["L01"]), ("hydrogens", ["MDFF_SOL"]), ("particles", ["MDFF_SOL"])]
+
+
+def test_old_openmm_without_pinned_templates_is_called_without_them():
+    script = _script_namespace(generate(_data(), _settings(), "0.1.0", _doc()))
+    seen = []
+    script["call_modeller"](lambda forcefield: seen.append(forcefield), _Topology(["HOH"]), forcefield=1)
+    assert seen == [1]
+
+    def broken(forcefield):
+        raise ValueError("Multiple matching templates")
+
+    with pytest.raises(SystemExit):
+        script["call_modeller"](broken, _Topology(["HOH"]), forcefield=1)
+
+
+def test_constraints_are_read_once():
+    script = _script_namespace(generate(_data(), _settings(), "0.1.0", _doc()))
+    term = {"kind": "constraint", "atoms": ["A", "B"], "length": 0.1}
+    script["CONFIG"]["extra_terms"] = {f"R{k}": [term, term] for k in range(20)}
+
+    class System:
+        def __init__(self):
+            self.reads = 0
+            self.pairs = [(0, 1)]
+
+        def getNumConstraints(self):
+            return len(self.pairs)
+
+        def getConstraintParameters(self, index):
+            self.reads += 1
+            return (*self.pairs[index], 0.1)
+
+        def addConstraint(self, i, j, length):
+            self.pairs = [*self.pairs, (i, j)]
+
+    topology = _Topology([])
+    topology._residues = [
+        _Residue(f"R{k}", [SimpleNamespace(name=n, index=2 * k + m) for m, n in enumerate("AB")])
+        for k in range(20)
+    ]
+    system = System()
+    assert script["add_extra_terms"](None, None, system, topology) == 40
+    assert system.reads == 1 and system.pairs == [(2 * k, 2 * k + 1) for k in range(20)]
 
 
 def test_molecules_cut_at_the_box_faces_are_made_whole():

@@ -150,6 +150,20 @@ def generate(
 
     # 4. force field coverage
     family = settings.get("protein_ff", "amber14")
+    if family == "charmm36":
+        if box.periodic and method == "LJPME":
+            out.errors.append(
+                "CHARMM36 cannot be used with LJ-PME in OpenMM; choose PME or an Amber force field."
+            )
+        if assignment is not None:
+            out.errors.append(
+                "OpenMM's CHARMM36 files have no Lennard-Jones types for molecules of a "
+                "moleditpy-mdff file. Choose Amber14, or 'None' for a file that holds every molecule."
+            )
+        if settings.get("dispersion_correction") and method in PERIODIC_METHODS:
+            out.summary.append(
+                "CHARMM36 is used without a long-range dispersion correction, as it was parameterised"
+            )
     water = settings.get("water_model", "tip3p")
     if counts.get("protein") and family == "none":
         out.errors.append(
@@ -206,6 +220,13 @@ def generate(
         out.warnings.append("Time steps above 1 fs need constraints on bonds to hydrogen.")
     if settings.get("barostat") and not box.periodic:
         out.warnings.append("The barostat needs a periodic box and is left out.")
+    if settings.get("barostat") and box.periodic and method not in PERIODIC_METHODS:
+        out.warnings.append(f"The barostat cannot be used with {method} and is left out.")
+    if doc is not None and doc.combination_rule == 3 and box.periodic and method == "LJPME":
+        out.warnings.append(
+            "With geometric mixing (combination rule 3) LJ-PME is not possible: the Lennard-Jones "
+            "part uses a plain cutoff."
+        )
     if settings.get("barostat") and settings.get("integrator") == "Verlet":
         out.warnings.append("A barostat with the Verlet integrator gives NPH, not NPT.")
 
@@ -290,6 +311,12 @@ def generate(
         out.summary.append(ff14sb_note)
     if sdf_files:
         out.summary.append(f"openmmforcefields ({generator}) for: {', '.join(sdf_files)}")
+    if settings.get("constraints") == "None" and any(
+        term["kind"] == "constraint" for terms in extras.values() for term in terms
+    ):
+        out.summary.append(
+            "Constraints of the moleditpy-mdff file are kept although 'Constraints' is None"
+        )
     if ffres is not None and ffres.n_extra_terms and ffxml_name:
         out.summary.append(f"{ffres.n_extra_terms} extra term(s) added by the script")
     script_name = f"run_{base}.py"
