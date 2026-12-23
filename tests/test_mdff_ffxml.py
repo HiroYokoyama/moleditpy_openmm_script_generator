@@ -46,7 +46,7 @@ def test_bad_indices_and_unknown_types_are_rejected():
 
 def test_warnings_for_things_openmm_cannot_reproduce():
     data = example("ethanol.mdff.json")
-    data["combination_rule"] = 3
+    data["combination_rule"] = 1
     data["molecule_types"][0]["exclusions_nrexcl"] = 2
     data["molecule_types"][0]["atoms"][0]["charge"] += 0.1
     text = " ".join(mdff.parse_mdff(data).warnings)
@@ -66,6 +66,27 @@ def test_match_system_maps_atoms_and_reports_mismatches():
     assert all(a is None for a in assignment) and "Atom 22 is K" in problems[0]
     _assignment, problems = mdff.match_system(doc, elements[:10])
     assert "only 10 atoms" in problems[0]
+
+
+def test_file_of_an_isomer_is_refused():
+    doc = mdff.parse_mdff(example("ethanol.mdff.json"))
+    elements = ["C", "C", "O"] + ["H"] * 6
+    bonds = [(i, j) for i, j, _r, _k in doc.molecule_types[0].bonds]
+    assert mdff.match_system(doc, elements, bonds)[1] == []
+    ether = [(0, 2), (1, 2), (0, 3), (0, 4), (0, 5), (1, 6), (1, 7), (1, 8)]
+    assignment, problems = mdff.match_system(doc, elements, ether)
+    assert "isomer" in problems[0] and set(assignment) == {None}
+    doc.molecule_types[0].bonds.clear()  # nothing to compare
+    assert mdff.match_system(doc, elements, ether)[1] == []
+
+
+def test_missing_system_list_is_inferred_for_one_type():
+    raw = example("ethanol.mdff.json")
+    raw["system"] = []
+    doc = mdff.parse_mdff(raw)
+    entry = mdff.infer_system(doc, 18).system[0]
+    assert (entry.type, entry.count, entry.atom_offset) == (doc.molecule_types[0].name, 2, 0)
+    assert mdff.infer_system(doc, 10).system == []
 
 
 # -- XML conversion ------------------------------------------------------------
@@ -134,6 +155,26 @@ def test_improper_centre_position_maps_to_an_exact_ordering(improper, ordering, 
     assert got == expected
 
 
+@pytest.mark.parametrize(
+    "improper, element, in_xml",
+    [
+        ((1, 2, 0, 3), "F", True),  # O, H: kept in this order
+        ((2, 1, 0, 3), "F", False),  # H is lighter than O: exchanged
+        ((3, 1, 0, 2), "C", True),  # carbon stays first
+        ((1, 3, 0, 2), "C", False),  # carbon is moved to the front
+        ((1, 3, 0, 2), "O", False),  # equal elements: the order depends on the matching
+    ],
+)
+def test_impropers_openmm_would_reorder_are_added_by_name(improper, element, in_xml):
+    t = formaldehyde([improper])
+    t["atoms"][3].update(name="X", element=element, type=element)
+    _doc, result = _xml(document([t]))
+    assert ("<Improper" in result.xml) is in_xml
+    torsions = [e for e in result.extras.get("FORM", []) if e["kind"] == "torsion"]
+    names = [("C", "O", "H1", "X")[a] for a in improper]
+    assert [e["atoms"] for e in torsions] == ([] if in_xml else [names])
+
+
 def test_several_impropers_on_one_centre_become_extra_terms():
     t = formaldehyde([(1, 2, 0, 3), (2, 3, 0, 1)])
     _doc, result = _xml(document([t]))
@@ -200,6 +241,12 @@ def test_automorphisms_of_ethanol_and_benzene():
     assert complete and len(perms) == 12
     perms, complete = automorphisms(["C"] * 6 + ["H"] * 6, ring, limit=5)
     assert not complete and len(perms) == 5
+
+
+def test_automorphisms_of_a_long_chain():
+    n = 1200
+    perms, complete = automorphisms(["C"] * n + ["O"], [(i, i + 1) for i in range(n)])
+    assert complete and perms == [tuple(range(n + 1))]
 
 
 def test_incomplete_symmetry_falls_back_to_element_and_degree_groups(monkeypatch):

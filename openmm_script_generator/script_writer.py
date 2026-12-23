@@ -52,7 +52,8 @@ def build_config(
         "nonbonded_method": method,
         "cutoff_nm": float(settings["cutoff"]),
         "ewald_error_tolerance": float(settings["ewald_tolerance"]),
-        "dispersion_correction": bool(settings["dispersion_correction"]),
+        "dispersion_correction": bool(settings["dispersion_correction"])
+        and settings.get("protein_ff") != "charmm36",
         "constraints": settings["constraints"],
         "rigid_water": bool(settings["rigid_water"]),
         "hydrogen_mass_amu": float(settings["hydrogen_mass"]),
@@ -60,7 +61,7 @@ def build_config(
         "temperature_K": float(settings["temperature"]),
         "friction_per_ps": float(settings["friction"]),
         "timestep_fs": float(settings["timestep"]),
-        "barostat": bool(settings["barostat"]) and periodic,
+        "barostat": bool(settings["barostat"]) and method in PERIODIC_METHODS,
         "pressure_bar": float(settings["pressure"]),
         "barostat_frequency": int(settings["barostat_frequency"]),
         "minimize": bool(settings["minimize"]),
@@ -113,6 +114,7 @@ Edit CONFIG below to change the run; paths are relative to this file.
 """
 
 import argparse
+import inspect
 import io
 import math
 import os
@@ -232,6 +234,9 @@ def add_extra_terms(openmm, unit, system, topology):
         return 0
     bonds = angles = torsions = None
     fixes = {}
+    constrained = {
+        frozenset(system.getConstraintParameters(idx)[:2]) for idx in range(system.getNumConstraints())
+    }
     count = 0
     for residue in topology.residues():
         terms = extra.get(residue.name)
@@ -260,11 +265,8 @@ def add_extra_terms(openmm, unit, system, topology):
                     system.addForce(torsions)
                 torsions.addTorsion(*atoms, term["periodicity"], term["phase"], term["k"])
             elif kind == "constraint":
-                existing = {
-                    frozenset(system.getConstraintParameters(idx)[:2])
-                    for idx in range(system.getNumConstraints())
-                }
-                if frozenset((atoms[0], atoms[1])) not in existing:
+                if frozenset((atoms[0], atoms[1])) not in constrained:
+                    constrained.add(frozenset((atoms[0], atoms[1])))
                     system.addConstraint(atoms[0], atoms[1], term["length"])
             elif kind == "nonbonded":
                 fixes[atoms[0]] = term
@@ -345,6 +347,22 @@ def fix_nonbonded(openmm, system, topology, fixes):
             q1 * q2 * term["coulomb14"],
             sigma14,
             (e1 * e2).sqrt() * term["lj14"],
+        )
+
+
+def call_modeller(method, topology, **kwargs):
+    """Run a Modeller method with the pinned templates (OpenMM 8.1 or newer takes them)."""
+    templates = CONFIG["templates"]
+    pinned = {r: templates[r.name] for r in topology.residues() if r.name in templates}
+    if pinned and "residueTemplates" in inspect.signature(method).parameters:
+        kwargs["residueTemplates"] = pinned
+    try:
+        method(**kwargs)
+    except Exception as exc:
+        fail(
+            "OpenMM could not add atoms to the system:\n  %s\n"
+            "  With molecules from a moleditpy-mdff file this step needs OpenMM 8.1 or newer.\n%s"
+            % (exc, ADVICE)
         )
 
 
@@ -433,19 +451,18 @@ def main(argv=None):
     forcefield = build_forcefield(app)
 
     modeller = app.Modeller(pdb.topology, pdb.positions)
-    if CONFIG["add_hydrogens"]:
-        before = modeller.topology.getNumAtoms()
-        modeller.addHydrogens(forcefield, pH=CONFIG["ph"])
-        print("Added %d hydrogens at pH %.1f" % (modeller.topology.getNumAtoms() - before, CONFIG["ph"]))
-
     templates = CONFIG["templates"]
     generated = set(CONFIG["small_molecules"]["sdf_files"])
     if CONFIG["small_molecules"]["generator"] != "none":
         needed = {r.name for r in modeller.topology.residues() if r.name in generated}
         if needed:
             add_small_molecule_generator(forcefield, needed)
+    if CONFIG["add_hydrogens"]:
+        before = modeller.topology.getNumAtoms()
+        call_modeller(modeller.addHydrogens, modeller.topology, forcefield=forcefield, pH=CONFIG["ph"])
+        print("Added %d hydrogens at pH %.1f" % (modeller.topology.getNumAtoms() - before, CONFIG["ph"]))
     if CONFIG["add_extra_particles"]:
-        modeller.addExtraParticles(forcefield)
+        call_modeller(modeller.addExtraParticles, modeller.topology, forcefield=forcefield)
     topology, positions = modeller.topology, modeller.positions
 
     # Pinned residues may match built-in templates too (e.g. mdff water and the

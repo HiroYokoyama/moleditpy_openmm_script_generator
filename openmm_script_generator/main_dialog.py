@@ -636,6 +636,8 @@ class OpenMMScriptDialog(QDialog):
         self.widgets["padding"].setEnabled(mode in ("auto", "padding"))
         for key in ("box_a", "box_b", "box_c"):
             self.widgets[key].setEnabled(mode == "lengths")
+        # CHARMM36 keeps its Lennard-Jones terms in a force of its own, without the correction.
+        self.widgets["dispersion_correction"].setEnabled(settings["protein_ff"] != "charmm36")
         self.widgets["pressure"].setEnabled(settings["barostat"])
         self.widgets["barostat_frequency"].setEnabled(settings["barostat"])
         self.widgets["friction"].setEnabled(settings["integrator"] == "LangevinMiddle")

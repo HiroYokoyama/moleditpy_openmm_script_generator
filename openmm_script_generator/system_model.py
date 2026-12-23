@@ -184,6 +184,22 @@ def _fragments(n_atoms: int, bonds: Sequence[tuple[int, int]]) -> list[int]:
     return [find(i) for i in range(n_atoms)]
 
 
+def _split_repeated_numbers(groups, elements, fragment) -> dict[tuple, list[int]]:
+    """Separate equal molecules that share a PDB residue number (it repeats after 9999)."""
+    result: dict[tuple, list[int]] = {}
+    for key, atoms in groups.items():
+        parts: dict[int, list[int]] = {}
+        if key[0] == "pdb" and key[4] not in STANDARD_POLYMER_RESIDUES:
+            for atom in atoms:
+                parts.setdefault(fragment[atom], []).append(atom)
+        if len(parts) > 1 and len({tuple(sorted(elements[a] for a in p)) for p in parts.values()}) == 1:
+            for root, part in parts.items():
+                result[(*key, root)] = part
+        else:
+            result[key] = atoms
+    return dict(sorted(result.items(), key=lambda item: item[1][0]))
+
+
 def _is_water(atoms: Sequence[int], elements, bonded) -> bool:
     if sorted(elements[a] for a in atoms) != ["H", "H", "O"]:
         return False
@@ -254,6 +270,8 @@ def build_system(
         else:
             key = ("frag", fragment[atom])
         groups.setdefault(key, []).append(atom)
+
+    groups = _split_repeated_numbers(groups, elements, fragment)
 
     # Atoms of one fragment without residue info but split across owners stay
     # together through the fragment key; nothing else to merge.

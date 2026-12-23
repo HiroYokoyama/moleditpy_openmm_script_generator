@@ -14,7 +14,7 @@ import numpy as np
 
 from . import cell as cell_mod
 from .ffxml import build_ffxml, scale_conflict
-from .mdff import MdffDocument, match_system, without_ff14sb
+from .mdff import MdffDocument, infer_system, match_system, without_ff14sb
 from .options import PERIODIC_METHODS, forcefield_files
 from .pdb_writer import write_pdb
 from .script_writer import build_config, build_script
@@ -80,7 +80,7 @@ def generate(
     assignment = None
     ff14sb_note = ""
     if doc is not None:
-        doc, ff14sb = without_ff14sb(doc)
+        doc, ff14sb = without_ff14sb(infer_system(doc, n))
         if ff14sb:
             names = ", ".join(ff14sb)
             if settings.get("protein_ff", "amber14") == "amber14":
@@ -90,10 +90,10 @@ def generate(
                     f"moleditpy-mdff: {names} use Amber ff14SB. Choose the amber14 protein "
                     "force field, which is the same force field."
                 )
-        if not doc.system:
+        if ff14sb and not doc.molecule_types:
             doc = None
     if doc is not None:
-        assignment, problems = match_system(doc, data.elements)
+        assignment, problems = match_system(doc, data.elements, data.bonds)
         if problems:
             out.errors.extend(f"moleditpy-mdff: {p}" for p in problems)
             assignment = None
@@ -150,6 +150,20 @@ def generate(
 
     # 4. force field coverage
     family = settings.get("protein_ff", "amber14")
+    if family == "charmm36":
+        if box.periodic and method == "LJPME":
+            out.errors.append(
+                "CHARMM36 cannot be used with LJ-PME in OpenMM; choose PME or an Amber force field."
+            )
+        if assignment is not None:
+            out.errors.append(
+                "OpenMM's CHARMM36 files have no Lennard-Jones types for molecules of a "
+                "moleditpy-mdff file. Choose Amber14, or 'None' for a file that holds every molecule."
+            )
+        if settings.get("dispersion_correction") and method in PERIODIC_METHODS:
+            out.summary.append(
+                "CHARMM36 is used without a long-range dispersion correction, as it was parameterised"
+            )
     water = settings.get("water_model", "tip3p")
     if counts.get("protein") and family == "none":
         out.errors.append(
@@ -206,6 +220,13 @@ def generate(
         out.warnings.append("Time steps above 1 fs need constraints on bonds to hydrogen.")
     if settings.get("barostat") and not box.periodic:
         out.warnings.append("The barostat needs a periodic box and is left out.")
+    if settings.get("barostat") and box.periodic and method not in PERIODIC_METHODS:
+        out.warnings.append(f"The barostat cannot be used with {method} and is left out.")
+    if doc is not None and doc.combination_rule == 3 and box.periodic and method == "LJPME":
+        out.warnings.append(
+            "With geometric mixing (combination rule 3) LJ-PME is not possible: the Lennard-Jones "
+            "part uses a plain cutoff."
+        )
     if settings.get("barostat") and settings.get("integrator") == "Verlet":
         out.warnings.append("A barostat with the Verlet integrator gives NPH, not NPT.")
 
@@ -239,6 +260,16 @@ def generate(
                     for i, j, _r0, _k in mt.bonds:
                         if i < len(r.atoms) and j < len(r.atoms):
                             pdb_bonds.append((r.atoms[i], r.atoms[j]))
+    # OpenMM's bonded terms ignore the periodic box, so no molecule may be cut at a face.
+    if box.periodic and not box.fitted:
+        n_whole, n_endless = cell_mod.make_whole(box, [*data.bonds, *pdb_bonds])
+        if n_whole:
+            out.summary.append(f"{n_whole} molecule(s) cut at the box faces were made whole")
+        if n_endless:
+            out.warnings.append(
+                f"{n_endless} molecule(s) are bonded to their own periodic image; OpenMM computes "
+                "bonded terms without the periodic box, so these bonds are far too long."
+            )
     out.files[pdb_name] = write_pdb(
         system,
         data.elements,
@@ -280,6 +311,12 @@ def generate(
         out.summary.append(ff14sb_note)
     if sdf_files:
         out.summary.append(f"openmmforcefields ({generator}) for: {', '.join(sdf_files)}")
+    if settings.get("constraints") == "None" and any(
+        term["kind"] == "constraint" for terms in extras.values() for term in terms
+    ):
+        out.summary.append(
+            "Constraints of the moleditpy-mdff file are kept although 'Constraints' is None"
+        )
     if ffres is not None and ffres.n_extra_terms and ffxml_name:
         out.summary.append(f"{ffres.n_extra_terms} extra term(s) added by the script")
     script_name = f"run_{base}.py"

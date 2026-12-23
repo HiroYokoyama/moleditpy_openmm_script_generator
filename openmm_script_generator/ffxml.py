@@ -10,8 +10,8 @@ returned as *extra terms* that the generated run script adds by atom name:
 
 * several impropers on the same centre and neighbour set (OpenMM applies only
   one improper definition per centre and neighbour triple), impropers whose
-  atoms do not form a star around one centre, and propers or angles whose atoms
-  are not a bonded chain;
+  atoms do not form a star around one centre or whose first two atoms OpenMM
+  would exchange, and propers or angles whose atoms are not a bonded chain;
 * constraints between atoms that are not bonded.
 
 Improper atom order, checked against OpenMM 8.6: with the default ordering an
@@ -27,6 +27,7 @@ import re
 from dataclasses import dataclass, field
 from xml.sax.saxutils import quoteattr
 
+from .elements import atomic_mass
 from .mdff import MdffDocument, MdffMoleculeType
 from .symmetry import automorphisms
 
@@ -261,6 +262,14 @@ def _star_centre(atoms: tuple[int, int, int, int], bonded) -> int | None:
     return None
 
 
+def _openmm_may_swap(mol_type: MdffMoleculeType, symmetry, a: int, b: int) -> bool:
+    """OpenMM's rule (_matchImproper) for exchanging the first two atoms of an improper."""
+    first, second = mol_type.atoms[a].element, mol_type.atoms[b].element
+    if first == second:
+        return a > b or symmetry.moves(a) or symmetry.moves(b)
+    return first != "C" and (second == "C" or atomic_mass(first) < atomic_mass(second))
+
+
 def build_ffxml(doc: MdffDocument, residue_names: dict[str, str] | None = None) -> FfxmlResult:
     """Return the ForceField XML, template metadata and extra terms."""
     residue_names = residue_names or assign_residue_names(doc)
@@ -431,7 +440,9 @@ def build_ffxml(doc: MdffDocument, residue_names: dict[str, str] | None = None) 
             if position in (1, 3):  # use the reversed dihedral, which is equal
                 atoms = atoms[::-1]
                 position = 3 - position
-            if position == 2:  # (a, b, c, d) -> default ordering type1=c
+            if position == 2 and _openmm_may_swap(mol_type, symmetry, atoms[0], atoms[1]):
+                extra.extend(_torsion_extra(names, atoms, term) for term in terms)
+            elif position == 2:  # (a, b, c, d) -> default ordering type1=c
                 ordered = [atoms[2], atoms[0], atoms[1], atoms[3]]
                 improper_default.append(_torsion_line("Improper", [types[a] for a in ordered], terms))
             else:  # centre first -> charmm ordering keeps (c, a, b, d)
@@ -566,6 +577,10 @@ class _Symmetry:
 
     def _atoms_fixed(self, atoms) -> bool:
         return all(a not in self.free for a in atoms)
+
+    def moves(self, atom: int) -> bool:
+        """True when OpenMM may match another atom of the molecule to this one."""
+        return atom in self.free if not self.complete else any(p[atom] != atom for p in self.perms)
 
     def asymmetric_atoms(self) -> list[int]:
         atoms = self.mol_type.atoms

@@ -54,6 +54,18 @@ def test_pdb_residue_info_keeps_protein_and_normalises_water_and_ions():
     assert system.residues[1].names == ["O", "H1", "H2"]
 
 
+def test_repeated_residue_numbers_are_split_by_molecule():
+    def info(name, resname, number=1):
+        return ResidueInfo(resname, name, number, "W")
+
+    elements = ["O", "H", "H", "Na", "O", "H", "H", "Na"]
+    bonds = [(0, 1), (0, 2), (4, 5), (4, 6)]
+    infos = [info("O", "HOH"), info("H1", "HOH"), info("H2", "HOH"), info("NA", "NA", 2)] * 2
+    model = build_system(elements, bonds, infos)
+    assert [(r.kind, r.atoms) for r in model.residues] == [
+        ("water", [0, 1, 2]), ("ion", [3]), ("water", [4, 5, 6]), ("ion", [7])]
+
+
 def test_mdff_assignment_uses_template_names():
     doc = mdff.parse_mdff(example("ethanol_water_nacl.mdff.json"))
     elements = ["C", "C", "O"] + ["H"] * 6 + ["O", "H", "H"] * 4 + ["Na", "Cl"]
