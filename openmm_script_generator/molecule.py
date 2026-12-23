@@ -17,6 +17,19 @@ def _symbol(atom) -> str:
     return symbol
 
 
+def molecule_stamp(mol):
+    """A value that changes with the atoms, bonds, coordinates or properties of the molecule."""
+    if mol is None:
+        return None
+    from rdkit import Chem
+
+    options = Chem.PropertyPickleOptions
+    # Without private and computed properties: reading the molecule can add those.
+    flags = int(options.MolProps) | int(options.AtomProps)
+    flags |= int(getattr(options, "CoordsAsDouble", 0))
+    return id(mol), hash(mol.ToBinary(flags))
+
+
 def molecule_data(mol, title: str = "") -> MoleculeData:
     from rdkit import Chem
 

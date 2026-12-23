@@ -2,6 +2,7 @@
 
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -64,7 +65,7 @@ class FakeContext:
 
 
 def test_metadata():
-    assert plugin.PLUGIN_VERSION == "0.2.2"
+    assert plugin.PLUGIN_VERSION == "0.2.3"
     assert plugin.PLUGIN_AUTHOR == "HiroYokoyama"
     assert plugin.PLUGIN_LICENSE == "LGPL-3.0-or-later"
     assert plugin.PLUGIN_SUPPORTED_MOLEDITPY_VERSION == ">=5.0.0, <6.0.0"
@@ -229,3 +230,109 @@ def test_settings_tabs_scroll_and_ignore_the_wheel(qapp, tmp_path):
     dlg = OpenMMScriptDialog(get_molecule=lambda: None, store_path=str(tmp_path / "s.json"))
     _assert_tabs_scroll_and_ignore_the_wheel(dlg)
     dlg.close()
+
+
+def _asymmetric_structure():
+    """What the CIF Viewer holds of a CIF it could not expand."""
+    atom = SimpleNamespace(label="Na1", element="Na", fract=(0.0, 0.0, 0.0), occupancy=1.0)
+    return SimpleNamespace(
+        name="nacl", lattice=[[28.0, 0, 0], [0, 28.0, 0], [0, 0, 28.0]], atoms=(atom,),
+        cell_lengths=(28.0, 28.0, 28.0), cell_angles=(90.0, 90.0, 90.0),
+        space_group="F m -3 m", is_asymmetric_unit_only=True,
+    )
+
+
+def _shift_first_atom(mol, dx):
+    conformer = mol.GetConformer()
+    x, y, z = conformer.GetAtomPosition(0)
+    conformer.SetAtomPosition(0, (x + dx, y, z))
+
+
+def _first_x(pdb):
+    line = next(x for x in pdb.splitlines() if x.startswith(("ATOM", "HETATM")))
+    return float(line[30:38])
+
+
+def test_saved_files_hold_the_molecule_as_it_is_now(qapp, tmp_path, monkeypatch):
+    from openmm_script_generator import main_dialog
+
+    mol = _ethanol()
+    dlg = main_dialog.OpenMMScriptDialog(
+        get_molecule=lambda: mol, store_path=str(tmp_path / "s.json")
+    )
+    before = _first_x(dlg.pdb_view.toPlainText())
+    _shift_first_atom(mol, 0.5)
+    monkeypatch.setattr(
+        main_dialog.QFileDialog, "getExistingDirectory", lambda *a, **k: str(tmp_path)
+    )
+    monkeypatch.setattr(main_dialog.QMessageBox, "information", lambda *a, **k: None)
+    dlg.save_files()
+    saved = (tmp_path / "system.pdb").read_text(encoding="utf-8")
+    assert _first_x(saved) == pytest.approx(before + 0.5, abs=2e-3)
+    dlg.close()
+
+
+def test_returning_to_the_dialog_reads_the_edited_molecule(qapp, tmp_path, monkeypatch):
+    from PySide6.QtCore import QEvent
+
+    from openmm_script_generator.main_dialog import OpenMMScriptDialog
+
+    mol = _ethanol()
+    dlg = OpenMMScriptDialog(get_molecule=lambda: mol, store_path=str(tmp_path / "s.json"))
+    before = _first_x(dlg.pdb_view.toPlainText())
+    dlg.show()
+    monkeypatch.setattr(dlg, "isActiveWindow", lambda: True)
+    shown = dlg._result
+    qapp.sendEvent(dlg, QEvent(QEvent.Type.ActivationChange))
+    assert dlg._result is shown
+    _shift_first_atom(mol, 0.5)
+    qapp.sendEvent(dlg, QEvent(QEvent.Type.ActivationChange))
+    assert _first_x(dlg.pdb_view.toPlainText()) == pytest.approx(before + 0.5, abs=2e-3)
+    dlg.close()
+
+
+def test_box_of_an_unexpanded_crystal_is_warned_about(qapp, tmp_path):
+    from openmm_script_generator.main_dialog import OpenMMScriptDialog
+
+    holder = SimpleNamespace(structure=_asymmetric_structure())
+    dlg = OpenMMScriptDialog(
+        get_molecule=lambda: _ethanol(cell=False),
+        get_cif_viewer=lambda: holder,
+        store_path=str(tmp_path / "s.json"),
+    )
+    assert "only the asymmetric unit" in dlg.messages.toPlainText()
+    holder.structure.is_asymmetric_unit_only = False
+    dlg.update_preview()
+    assert "only the asymmetric unit" not in dlg.messages.toPlainText()
+    dlg.close()
+
+
+def test_warning_of_a_previewed_crystal_is_shown(qapp, tmp_path):
+    from openmm_script_generator import cell_preview
+    from openmm_script_generator.cell_model import cell_from_viewer_structure
+    from openmm_script_generator.main_dialog import OpenMMScriptDialog
+
+    cell = cell_from_viewer_structure(_asymmetric_structure(), expand_asymmetric=False)
+    mol = cell_preview.build_molecule(cell)
+    record = mol.GetProp("moleditpy_cell")
+    dlg = OpenMMScriptDialog(
+        get_molecule=lambda: mol,
+        get_remembered_cell=lambda n: record,
+        store_path=str(tmp_path / "s.json"),
+    )
+    assert "asymmetric unit" in dlg.messages.toPlainText()
+    mol.ClearProp("moleditpy_cell")  # as an undo does
+    dlg.update_preview()
+    assert "asymmetric unit" in dlg.messages.toPlainText()
+    dlg.close()
+
+
+def test_slab_of_an_incomplete_crystal_is_warned_about():
+    from openmm_script_generator import cell as cells
+
+    mol = Chem.AddHs(Chem.MolFromSmiles("O"))
+    AllChem.EmbedMolecule(mol, randomSeed=1)
+    record = {"lattice": [[9, 0, 0], [0, 9, 0], [0, 0, 30]], "pbc": [True, True, False]}
+    assert cells.crystal_warnings(mol, json.dumps(record)) == []
+    warnings = cells.crystal_warnings(mol, json.dumps({**record, "incomplete": True}))
+    assert "asymmetric unit" in warnings[0]

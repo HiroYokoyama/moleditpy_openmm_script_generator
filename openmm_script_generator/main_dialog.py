@@ -7,7 +7,7 @@ import os
 import sys
 import tempfile
 
-from PySide6.QtCore import QProcess, Qt, QTimer
+from PySide6.QtCore import QEvent, QProcess, Qt, QTimer
 from PySide6.QtGui import QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 from . import cell as cell_mod
 from . import options
 from .mdff import MdffError, load_mdff
+from .molecule import molecule_stamp
 from .wheel_guard import install_wheel_guard
 
 PREVIEW_LINES = 400
@@ -121,6 +122,7 @@ class OpenMMScriptDialog(QDialog):
         self._updating = False
         self._mdff_cache = (None, None, None)  # path, mtime, doc
         self._result = None
+        self._shown_stamp = None
         self._process = None
         self._store = options.load_store(store_path) if store_path else {"last": {}, "presets": {}}
         self.widgets = {}
@@ -559,6 +561,7 @@ class OpenMMScriptDialog(QDialog):
         self._update_widget_states(settings)
 
         mol = self.get_molecule() if self.get_molecule is not None else None
+        self._shown_stamp = molecule_stamp(mol)
         self._result = None
         messages = []
         if mol is None or mol.GetNumAtoms() == 0:
@@ -581,7 +584,10 @@ class OpenMMScriptDialog(QDialog):
             self._clear_views()
             return
         result = generate(data, settings, self.version, doc, molecule_cell, viewer_cell)
-        result.warnings[:0] = notes
+        record = ""
+        if self.get_remembered_cell is not None:
+            record = self.get_remembered_cell(mol.GetNumAtoms()) or ""
+        result.warnings[:0] = notes + cell_mod.crystal_warnings(mol, record)
         self._result = result
         self._show_messages(result.summary + messages, result.warnings, result.errors)
         if not result.ok:
@@ -672,13 +678,13 @@ class OpenMMScriptDialog(QDialog):
                 handle.write(text)
         return True
 
-    def _flush_pending_preview(self):
-        if self._timer.isActive():
-            self._timer.stop()
-            self.update_preview()
+    def _regenerate(self):
+        """Read settings and molecule again: atoms can move without the dialog being told."""
+        self._timer.stop()
+        self.update_preview()
 
     def save_files(self):
-        self._flush_pending_preview()
+        self._regenerate()
         if self._result is None or not self._result.ok:
             QMessageBox.warning(self, "OpenMM Script Generator", "Fix the errors shown in Summary first.")
             return
@@ -709,7 +715,7 @@ class OpenMMScriptDialog(QDialog):
         return sys.executable
 
     def run_check(self):
-        self._flush_pending_preview()
+        self._regenerate()
         if self._result is None or not self._result.ok:
             return
         python = self._python()
@@ -748,6 +754,18 @@ class OpenMMScriptDialog(QDialog):
         self.check_view.appendPlainText(
             f"\nCould not start the Python interpreter: {self._process.errorString()}"
         )
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            self.follow_molecule()
+
+    def follow_molecule(self):
+        """Show the current molecule again when it was edited since the last preview."""
+        if not self.isVisible() or self.get_molecule is None:
+            return
+        if molecule_stamp(self.get_molecule()) != self._shown_stamp:
+            self.update_preview()
 
     def closeEvent(self, event):
         if self._process is not None and self._process.state() != QProcess.ProcessState.NotRunning:
