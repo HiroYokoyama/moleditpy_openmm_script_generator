@@ -8,9 +8,10 @@ has it.  OpenMM itself is never imported by the plugin.
 
 import logging
 import os
+import re
 
 PLUGIN_NAME = "OpenMM Script Generator"
-PLUGIN_VERSION = "0.2.4"
+PLUGIN_VERSION = "0.2.5"
 PLUGIN_AUTHOR = "HiroYokoyama"
 PLUGIN_DESCRIPTION = (
     "Writes a self-contained OpenMM run script and a PDB (with CRYST1) from the current "
@@ -35,6 +36,7 @@ _context = None
 _dialog_opened = False
 #: last moleditpy_cell seen on the molecule: {"cell": json text, "n_atoms": int}
 _remembered_cell = {}
+_cell_restore_pending = False
 
 
 def get_default_settings():
@@ -46,11 +48,20 @@ def get_default_settings():
 current_settings = {}
 
 
+def _host_keeps_cell():
+    """True when undo and project files keep the cell, so a missing cell was removed."""
+    version = str(getattr(_context, "moleditpy_version", "") or "")
+    return tuple(int(part) for part in re.findall(r"\d+", version)[:2]) >= (5, 4)
+
+
 def _remember_cell(mol):
+    """Record the molecule's cell; forget the old one when it was removed."""
     try:
         if mol is not None and mol.HasProp(CELL_PROPERTY):
             _remembered_cell.clear()
             _remembered_cell.update({"cell": mol.GetProp(CELL_PROPERTY), "n_atoms": int(mol.GetNumAtoms())})
+        elif mol is not None and not _cell_restore_pending and _host_keeps_cell():
+            _remembered_cell.clear()
     except Exception as exc:  # noqa: BLE001 - pragma: no cover - RDKit guard
         _log.debug("%s: could not remember the cell: %s", PLUGIN_NAME, exc)
 
@@ -62,7 +73,9 @@ def _remembered_cell_for(n_atoms):
 
 
 def _restore_cell_on_molecule():
-    """Put the saved cell back on the molecule after a project load (the host drops it)."""
+    """Put the saved cell back on the molecule after a project load (older hosts drop it)."""
+    global _cell_restore_pending
+    _cell_restore_pending = False
     if _context is None or not _remembered_cell:
         return
     try:
@@ -92,7 +105,9 @@ def _open_dialog(mw):
     def _get_molecule():
         try:
             if _context is not None:
-                return _context.current_molecule
+                mol = _context.current_molecule
+                _remember_cell(mol)
+                return mol
         except Exception as exc:  # noqa: BLE001 - pragma: no cover - host API guard
             _log.warning("%s: could not read the molecule: %s", PLUGIN_NAME, exc)
         return getattr(mw, "current_mol", None)
@@ -155,12 +170,14 @@ def initialize(context):
         return state
 
     def load_state(data):
+        global _cell_restore_pending, _dialog_opened
         if not isinstance(data, dict):
             return
         saved = data.get("settings")
         if isinstance(saved, dict):
             current_settings.clear()
             current_settings.update(saved)
+            _dialog_opened = True  # keep them in the project when it is saved again
             dlg = context.get_window(WINDOW_ID)
             if dlg is not None:
                 try:
@@ -175,12 +192,15 @@ def initialize(context):
             try:
                 from PySide6.QtCore import QTimer
 
+                _cell_restore_pending = True
                 QTimer.singleShot(0, _restore_cell_on_molecule)
-            except Exception:  # noqa: BLE001, S110 - pragma: no cover - Qt guard
-                pass
+            except Exception as exc:  # noqa: BLE001 - pragma: no cover - Qt guard
+                _cell_restore_pending = False
+                _log.debug("%s: could not schedule the cell restore: %s", PLUGIN_NAME, exc)
 
     def handle_reset():
-        global _dialog_opened
+        global _cell_restore_pending, _dialog_opened
+        _cell_restore_pending = False
         _remembered_cell.clear()
         dlg = context.get_window(WINDOW_ID)
         if dlg is not None and dlg.isVisible():

@@ -14,6 +14,7 @@ import pytest
 from helpers import example
 
 from openmm_script_generator import mdff, options
+from openmm_script_generator.cell import CellSpec, cell_vectors
 from openmm_script_generator.generator import MoleculeData, generate
 
 ELEMENTS = ["C", "C", "O"] + ["H"] * 6 + ["O", "H", "H"] * 4 + ["Na", "Cl"]
@@ -100,6 +101,13 @@ def test_mismatched_mdff_and_missing_water_model_are_errors():
     assert any("water model" in e for e in result.errors)
 
 
+def test_mdff_without_a_system_list_is_not_ignored():
+    raw = example("ethanol_water_nacl.mdff.json")
+    raw["system"] = []
+    result = generate(_data(), _settings(), "0.1.0", mdff.parse_mdff(raw))
+    assert any('no "system" section' in e for e in result.errors)
+
+
 def _ff14sb_doc(names):
     raw = example("ethanol_water_nacl.mdff.json")
     for mol_type in raw["molecule_types"]:
@@ -139,6 +147,31 @@ def test_without_mdff_small_molecules_are_reported_and_sdf_written_for_openmmfor
     result = generate(data, _settings(small_molecule_generator="smirnoff"), "0.1.0")
     assert result.files["system_L01.sdf"] == "9 atoms\n$$$$\n"
     assert "openmmforcefields (smirnoff) for: L01" in result.summary[-1]
+
+
+def _pdb_coords(result):
+    lines = [x for x in result.files["system.pdb"].splitlines() if x.startswith(("ATOM", "HETATM"))]
+    return np.array([[float(x[30:38]), float(x[38:46]), float(x[46:54])] for x in lines])
+
+
+def test_molecules_cut_at_the_box_faces_are_made_whole():
+    lattice = cell_vectors((30.0, 30.0, 30.0), (90.0, 90.0, 110.0))
+    spec = CellSpec(lattice, np.zeros(3))
+    data = _data()
+    whole = generate(data, _settings(box_mode="auto"), "0.1.0", _doc(), spec)
+    assert not any("made whole" in line for line in whole.summary)
+    data.coords = ((data.coords @ np.linalg.inv(lattice)) % 1.0) @ lattice  # wrapped by atom
+    result = generate(data, _settings(box_mode="auto"), "0.1.0", _doc(), spec)
+    coords = _pdb_coords(result)
+    for i, j in BONDS:
+        assert np.linalg.norm(coords[i] - coords[j]) < 1.7
+    assert any("made whole" in line for line in result.summary)
+
+
+def test_molecule_bonded_to_its_own_image_is_reported():
+    data = MoleculeData(["C"] * 3, np.array([[0.0, 0, 0], [10.0, 0, 0], [20.0, 0, 0]]), [(0, 1), (1, 2), (2, 0)])
+    result = generate(data, _settings(), "0.1.0")
+    assert any("own periodic image" in w for w in result.warnings)
 
 
 def test_non_periodic_falls_back_to_nocutoff_and_drops_the_barostat():

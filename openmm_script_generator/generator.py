@@ -14,7 +14,7 @@ import numpy as np
 
 from . import cell as cell_mod
 from .ffxml import build_ffxml, scale_conflict
-from .mdff import MdffDocument, match_system, without_ff14sb
+from .mdff import MdffDocument, infer_system, match_system, without_ff14sb
 from .options import PERIODIC_METHODS, forcefield_files
 from .pdb_writer import write_pdb
 from .script_writer import build_config, build_script
@@ -80,7 +80,7 @@ def generate(
     assignment = None
     ff14sb_note = ""
     if doc is not None:
-        doc, ff14sb = without_ff14sb(doc)
+        doc, ff14sb = without_ff14sb(infer_system(doc, n))
         if ff14sb:
             names = ", ".join(ff14sb)
             if settings.get("protein_ff", "amber14") == "amber14":
@@ -90,10 +90,10 @@ def generate(
                     f"moleditpy-mdff: {names} use Amber ff14SB. Choose the amber14 protein "
                     "force field, which is the same force field."
                 )
-        if not doc.system:
+        if ff14sb and not doc.molecule_types:
             doc = None
     if doc is not None:
-        assignment, problems = match_system(doc, data.elements)
+        assignment, problems = match_system(doc, data.elements, data.bonds)
         if problems:
             out.errors.extend(f"moleditpy-mdff: {p}" for p in problems)
             assignment = None
@@ -239,6 +239,16 @@ def generate(
                     for i, j, _r0, _k in mt.bonds:
                         if i < len(r.atoms) and j < len(r.atoms):
                             pdb_bonds.append((r.atoms[i], r.atoms[j]))
+    # OpenMM's bonded terms ignore the periodic box, so no molecule may be cut at a face.
+    if box.periodic and not box.fitted:
+        n_whole, n_endless = cell_mod.make_whole(box, [*data.bonds, *pdb_bonds])
+        if n_whole:
+            out.summary.append(f"{n_whole} molecule(s) cut at the box faces were made whole")
+        if n_endless:
+            out.warnings.append(
+                f"{n_endless} molecule(s) are bonded to their own periodic image; OpenMM computes "
+                "bonded terms without the periodic box, so these bonds are far too long."
+            )
     out.files[pdb_name] = write_pdb(
         system,
         data.elements,

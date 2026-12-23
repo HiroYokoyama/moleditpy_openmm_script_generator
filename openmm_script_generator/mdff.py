@@ -287,10 +287,10 @@ def load_mdff(path: str) -> MdffDocument:
 def document_warnings(doc: MdffDocument) -> list[str]:
     """Things OpenMM cannot reproduce exactly, or that look wrong."""
     warnings = []
-    if doc.combination_rule != 2:
+    if doc.combination_rule not in (2, 3):  # the script handles rule 3 itself
         warnings.append(
-            f"combination_rule {doc.combination_rule} (geometric mixing) cannot be expressed "
-            "by OpenMM's NonbondedForce, which always uses Lorentz-Berthelot (rule 2)."
+            f"combination_rule {doc.combination_rule} (C6/C12 parameters) cannot be expressed "
+            "by OpenMM's NonbondedForce, which uses Lorentz-Berthelot mixing (rule 2)."
         )
     for mol_type in doc.molecule_types:
         nrexcl = mol_type.exclusions_nrexcl
@@ -336,13 +336,52 @@ def without_ff14sb(doc: MdffDocument) -> tuple[MdffDocument, list[str]]:
     return rest, names
 
 
+def infer_system(doc: MdffDocument, n_atoms: int) -> MdffDocument:
+    """``doc`` with a system list, when copies of its only molecule type fill the molecule."""
+    if doc.system or len(doc.molecule_types) != 1 or not n_atoms:
+        return doc
+    mol_type = doc.molecule_types[0]
+    if n_atoms % mol_type.n_atoms:
+        return doc
+    return replace(doc, system=[MdffSystemEntry(mol_type.name, n_atoms // mol_type.n_atoms, 0)])
+
+
+def _bond_problems(doc: MdffDocument, assignment, bonds) -> list[str]:
+    """Copies whose bonds are not those of the file (an isomer or another atom order)."""
+    host: dict[tuple[str, int], set] = {}
+    first_atom: dict[tuple[str, int], int] = {}
+    for i, j in bonds:
+        a, b = assignment[i], assignment[j]
+        if a is not None and b is not None and a[:2] == b[:2]:
+            host.setdefault(a[:2], set()).add(frozenset((a[2], b[2])))
+            first_atom[a[:2]] = i - a[2]
+    pairs = {}
+    for mol_type in doc.molecule_types:
+        fixed = {frozenset((i, j)) for i, j, _r in mol_type.constraints}
+        pairs[mol_type.name] = ({frozenset((b[0], b[1])) for b in mol_type.bonds}, fixed)
+    problems = []
+    for key, have in host.items():
+        want, fixed = pairs[key[0]]
+        wrong = sorted(sorted(pair) for pair in (want - have) | (have - want - fixed))
+        if want and wrong:
+            shown = " and ".join(str(first_atom[key] + k + 1) for k in wrong[0])
+            problems.append(
+                f"The bonds of {key[0]} copy {key[1] + 1} in the file are not those of the molecule "
+                f"(first difference: atoms {shown}); the file belongs to an isomer or to another "
+                "atom order."
+            )
+            if len(problems) >= 10:
+                break
+    return problems
+
+
 def match_system(
-    doc: MdffDocument, elements: Sequence[str]
+    doc: MdffDocument, elements: Sequence[str], bonds: Sequence[tuple[int, int]] = ()
 ) -> tuple[list[tuple[str, int, int] | None], list[str]]:
     """Map every host atom to ``(type name, copy number, index within type)``.
 
     Returns the per-atom assignment (None for atoms the file does not cover) and
-    a list of problems.  Element mismatches make the whole mapping unusable, so
+    a list of problems.  Element and bond mismatches make the whole mapping unusable, so
     the assignment is cleared when any are found.
     """
     n = len(elements)
@@ -378,4 +417,7 @@ def match_system(
                     )
                     return [None] * n, problems
                 assignment[index] = (entry.type, copy, local)
+    problems = _bond_problems(doc, assignment, bonds)
+    if problems:
+        return [None] * n, problems
     return assignment, problems

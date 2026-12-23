@@ -65,7 +65,7 @@ class FakeContext:
 
 
 def test_metadata():
-    assert plugin.PLUGIN_VERSION == "0.2.4"
+    assert plugin.PLUGIN_VERSION == "0.2.5"
     assert plugin.PLUGIN_AUTHOR == "HiroYokoyama"
     assert plugin.PLUGIN_LICENSE == "LGPL-3.0-or-later"
     assert plugin.PLUGIN_SUPPORTED_MOLEDITPY_VERSION == ">=5.0.0, <6.0.0"
@@ -88,6 +88,45 @@ def test_initialize_save_load_and_cell_memory(qapp):
     assert ctx.current_molecule.HasProp("moleditpy_cell")
     ctx.handlers["reset"]()
     assert plugin._remembered_cell == {} and plugin.current_settings == {}
+
+
+def test_loaded_settings_are_saved_again_without_opening_the_dialog():
+    ctx = FakeContext(_ethanol(cell=False))
+    plugin.initialize(ctx)
+    ctx.handlers["load"]({"settings": {"steps": 1234}})
+    assert ctx.handlers["save"]()["settings"]["steps"] == 1234
+    ctx.handlers["reset"]()
+    assert ctx.handlers["save"]() == {}
+
+
+def test_removed_cell_does_not_come_back():
+    """From MoleditPy 5.4 a missing cell was removed; older hosts lose it on their own."""
+    ctx = FakeContext(_ethanol())
+    plugin.initialize(ctx)
+    ctx.handlers["save"]()
+    ctx.current_molecule = _ethanol(cell=False)
+    ctx.moleditpy_version = "5.3.2"
+    assert ctx.handlers["save"]()["cell"]["n_atoms"] == 9
+    ctx.moleditpy_version = "5.4.0"
+    assert ctx.handlers["save"]() == {}
+    assert plugin._remembered_cell_for(9) is None
+    ctx.handlers["reset"]()
+
+
+def test_loaded_cell_waits_for_the_molecule(qapp):
+    from rdkit import Chem
+
+    ctx = FakeContext(_ethanol())
+    ctx.moleditpy_version = "5.4.0"
+    plugin.initialize(ctx)
+    state = ctx.handlers["save"]()
+    ctx.current_molecule = Chem.MolFromSmiles("CC")  # the molecule of the previous project
+    ctx.handlers["load"](state)
+    plugin._remember_cell(ctx.current_molecule)
+    ctx.current_molecule = _ethanol(cell=False)
+    plugin._restore_cell_on_molecule()
+    assert ctx.current_molecule.HasProp("moleditpy_cell")
+    ctx.handlers["reset"]()
 
 
 def test_dialog_preview_presets_and_save(qapp, tmp_path, monkeypatch):

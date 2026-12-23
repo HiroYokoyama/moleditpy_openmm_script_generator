@@ -115,8 +115,8 @@ OpenFF/GAFF small molecules.
 4. Press **Save files...**.
 
 The settings are stored with the project file. The molecule's `moleditpy_cell` is
-also stored there, because MoleditPy does not keep molecule properties across
-undo or project save.
+also stored there, because MoleditPy before 5.4.0 does not keep molecule properties
+across undo or project save.
 
 ## Shared modules
 

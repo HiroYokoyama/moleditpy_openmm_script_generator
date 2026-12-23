@@ -46,7 +46,7 @@ def test_bad_indices_and_unknown_types_are_rejected():
 
 def test_warnings_for_things_openmm_cannot_reproduce():
     data = example("ethanol.mdff.json")
-    data["combination_rule"] = 3
+    data["combination_rule"] = 1
     data["molecule_types"][0]["exclusions_nrexcl"] = 2
     data["molecule_types"][0]["atoms"][0]["charge"] += 0.1
     text = " ".join(mdff.parse_mdff(data).warnings)
@@ -66,6 +66,27 @@ def test_match_system_maps_atoms_and_reports_mismatches():
     assert all(a is None for a in assignment) and "Atom 22 is K" in problems[0]
     _assignment, problems = mdff.match_system(doc, elements[:10])
     assert "only 10 atoms" in problems[0]
+
+
+def test_file_of_an_isomer_is_refused():
+    doc = mdff.parse_mdff(example("ethanol.mdff.json"))
+    elements = ["C", "C", "O"] + ["H"] * 6
+    bonds = [(i, j) for i, j, _r, _k in doc.molecule_types[0].bonds]
+    assert mdff.match_system(doc, elements, bonds)[1] == []
+    ether = [(0, 2), (1, 2), (0, 3), (0, 4), (0, 5), (1, 6), (1, 7), (1, 8)]
+    assignment, problems = mdff.match_system(doc, elements, ether)
+    assert "isomer" in problems[0] and set(assignment) == {None}
+    doc.molecule_types[0].bonds.clear()  # nothing to compare
+    assert mdff.match_system(doc, elements, ether)[1] == []
+
+
+def test_missing_system_list_is_inferred_for_one_type():
+    raw = example("ethanol.mdff.json")
+    raw["system"] = []
+    doc = mdff.parse_mdff(raw)
+    entry = mdff.infer_system(doc, 18).system[0]
+    assert (entry.type, entry.count, entry.atom_offset) == (doc.molecule_types[0].name, 2, 0)
+    assert mdff.infer_system(doc, 10).system == []
 
 
 # -- XML conversion ------------------------------------------------------------

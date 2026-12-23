@@ -54,6 +54,7 @@ class Box:
     angles: tuple[float, float, float] | None = None
     source: str = "none"
     notes: list[str] = field(default_factory=list)
+    fitted: bool = False  # drawn around the molecule, so nothing can cross a face
 
     @property
     def periodic(self) -> bool:
@@ -238,7 +239,45 @@ def box_from_padding(coords: np.ndarray, padding: float) -> Box:
         tuple(float(v) for v in lengths),
         (90.0, 90.0, 90.0),
         f"the molecule's extent plus {float(padding):g} A padding",
+        fitted=True,
     )
+
+
+def make_whole(box: Box, bonds: Sequence[tuple[int, int]]) -> tuple[int, int]:
+    """Move atoms by whole cell vectors so that every bond is as short as it can be.
+
+    Changes ``box.coords``; returns the number of molecules that were cut and the number
+    left alone because they are bonded to their own periodic image.
+    """
+    lattice = cell_vectors(box.lengths, box.angles)
+    fractional = box.coords @ np.linalg.inv(lattice)
+    neighbours: dict[int, list[tuple[int, tuple[int, ...]]]] = {}
+    for i, j in bonds:
+        step = tuple(int(v) for v in np.rint(fractional[i] - fractional[j]))
+        neighbours.setdefault(i, []).append((j, step))
+        neighbours.setdefault(j, []).append((i, tuple(-v for v in step)))
+    shifts: dict[int, tuple[int, ...]] = {}
+    whole = endless = 0
+    for start in neighbours:
+        if start in shifts:
+            continue
+        shifts[start] = (0, 0, 0)
+        members, consistent = [start], True
+        for atom in members:
+            for other, step in neighbours[atom]:
+                shift = tuple(a + b for a, b in zip(shifts[atom], step))
+                if other not in shifts:
+                    shifts[other] = shift
+                    members.append(other)
+                elif shifts[other] != shift:
+                    consistent = False
+        if not consistent:
+            endless += 1
+        elif any(any(shifts[atom]) for atom in members):
+            whole += 1
+            for atom in members:
+                box.coords[atom] = box.coords[atom] + np.asarray(shifts[atom], dtype=float) @ lattice
+    return whole, endless
 
 
 def box_from_lengths(coords: np.ndarray, lengths: Sequence[float]) -> Box:
