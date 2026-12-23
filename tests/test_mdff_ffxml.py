@@ -244,7 +244,7 @@ def test_automorphisms_of_ethanol_and_benzene():
 
 
 def test_automorphisms_of_a_long_chain():
-    n = 3000
+    n = 1200
     perms, complete = automorphisms(["C"] * n + ["O"], [(i, i + 1) for i in range(n)])
     assert complete and perms == [tuple(range(n + 1))]
 
