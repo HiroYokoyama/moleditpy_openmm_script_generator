@@ -584,7 +584,10 @@ class OpenMMScriptDialog(QDialog):
             self._clear_views()
             return
         result = generate(data, settings, self.version, doc, molecule_cell, viewer_cell)
-        result.warnings[:0] = notes
+        record = ""
+        if self.get_remembered_cell is not None:
+            record = self.get_remembered_cell(mol.GetNumAtoms()) or ""
+        result.warnings[:0] = notes + cell_mod.crystal_warnings(mol, record)
         self._result = result
         self._show_messages(result.summary + messages, result.warnings, result.errors)
         if not result.ok:

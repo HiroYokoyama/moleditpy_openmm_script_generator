@@ -305,3 +305,34 @@ def test_box_of_an_unexpanded_crystal_is_warned_about(qapp, tmp_path):
     dlg.update_preview()
     assert "only the asymmetric unit" not in dlg.messages.toPlainText()
     dlg.close()
+
+
+def test_warning_of_a_previewed_crystal_is_shown(qapp, tmp_path):
+    from openmm_script_generator import cell_preview
+    from openmm_script_generator.cell_model import cell_from_viewer_structure
+    from openmm_script_generator.main_dialog import OpenMMScriptDialog
+
+    cell = cell_from_viewer_structure(_asymmetric_structure(), expand_asymmetric=False)
+    mol = cell_preview.build_molecule(cell)
+    record = mol.GetProp("moleditpy_cell")
+    dlg = OpenMMScriptDialog(
+        get_molecule=lambda: mol,
+        get_remembered_cell=lambda n: record,
+        store_path=str(tmp_path / "s.json"),
+    )
+    assert "asymmetric unit" in dlg.messages.toPlainText()
+    mol.ClearProp("moleditpy_cell")  # as an undo does
+    dlg.update_preview()
+    assert "asymmetric unit" in dlg.messages.toPlainText()
+    dlg.close()
+
+
+def test_slab_of_an_incomplete_crystal_is_warned_about():
+    from openmm_script_generator import cell as cells
+
+    mol = Chem.AddHs(Chem.MolFromSmiles("O"))
+    AllChem.EmbedMolecule(mol, randomSeed=1)
+    record = {"lattice": [[9, 0, 0], [0, 9, 0], [0, 0, 30]], "pbc": [True, True, False]}
+    assert cells.crystal_warnings(mol, json.dumps(record)) == []
+    warnings = cells.crystal_warnings(mol, json.dumps({**record, "incomplete": True}))
+    assert "asymmetric unit" in warnings[0]
