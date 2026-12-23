@@ -18,9 +18,16 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .cell_model import cell_vectors, lattice_parameters
+from .cell_model import cell_from_viewer_structure, cell_vectors, lattice_parameters
 
 CELL_PROPERTY = "moleditpy_cell"
+
+
+#: Shown when the box is that of a crystal the CIF Viewer could not expand.
+INCOMPLETE_CRYSTAL = (
+    "The CIF Viewer holds only the asymmetric unit of this crystal. If the atoms were taken "
+    "from it, atoms are missing from the cell."
+)
 
 
 @dataclass
@@ -29,6 +36,7 @@ class CellSpec:
     origin: np.ndarray
     pbc: tuple[bool, bool, bool] = (True, True, True)
     source: str = ""
+    incomplete: bool = False  # the CIF Viewer lacks part of the crystal
 
 
 @dataclass
@@ -105,6 +113,16 @@ def cell_from_molecule(mol) -> CellSpec | None:
         return None
 
 
+def viewer_shows_part(structure) -> bool:
+    """True when the CIF Viewer holds only the asymmetric unit of a crystal."""
+    if not getattr(structure, "is_asymmetric_unit_only", False):
+        return False
+    try:
+        return bool(cell_from_viewer_structure(structure, expand_asymmetric=False).incomplete)
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
 def cell_from_viewer(widget) -> CellSpec | None:
     """Lattice of the structure shown in the CIF Viewer panel, or None."""
     structure = getattr(widget, "structure", None) if widget is not None else None
@@ -114,7 +132,13 @@ def cell_from_viewer(widget) -> CellSpec | None:
     lattice = np.asarray(lattice, dtype=float)
     if lattice.shape != (3, 3):
         return None
-    return CellSpec(lattice, np.zeros(3), (True, True, True), "the CIF Viewer panel")
+    return CellSpec(
+        lattice,
+        np.zeros(3),
+        (True, True, True),
+        "the CIF Viewer panel",
+        viewer_shows_part(structure),
+    )
 
 
 def cell_to_json(lattice, origin=(0.0, 0.0, 0.0), pbc=(True, True, True)) -> str:
@@ -153,6 +177,8 @@ def box_from_cell(coords: np.ndarray, spec: CellSpec) -> Box:
     if reduced_applied:
         lengths, angles = lattice_parameters(reduced)
     box = Box(rotated_coords, tuple(lengths), tuple(angles), spec.source)
+    if spec.incomplete:
+        box.notes.append(INCOMPLETE_CRYSTAL)
     if not all(spec.pbc):
         box.notes.append(
             f"The cell from {spec.source} is not periodic along every axis; OpenMM is "
